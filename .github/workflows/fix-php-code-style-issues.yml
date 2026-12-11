@@ -1,12 +1,18 @@
-name: Fix PHP code style issues
+name: Check PHP code style
 
+# Read-only: a CI job never commits. Run `composer format` locally to fix issues.
 on:
   push:
     paths:
       - '**.php'
+      - 'pint.json'
+  pull_request:
+    paths:
+      - '**.php'
+      - 'pint.json'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   php-code-styling:
@@ -16,13 +22,15 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
-        with:
-          ref: ${{ github.head_ref }}
 
-      - name: Fix PHP code style issues
-        uses: aglipanci/laravel-pint-action@2.6
-
-      - name: Commit changes
-        uses: stefanzweifel/git-auto-commit-action@v7
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
         with:
-          commit_message: Fix styling
+          php-version: '8.5'
+          coverage: none
+
+      - name: Install composer dependencies
+        uses: ramsey/composer-install@v4
+
+      - name: Check code style
+        run: vendor/bin/pint --test

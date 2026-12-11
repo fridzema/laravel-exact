@@ -5,6 +5,7 @@ on:
     paths:
       - '**.php'
       - 'phpstan.neon.dist'
+      - 'composer.json'
       - '.github/workflows/phpstan.yml'
 
 jobs:
@@ -26,3 +27,6 @@ jobs:
 
       - name: Run PHPStan
         run: ./vendor/bin/phpstan --error-format=github
+
+      - name: Audit production dependencies
+        run: composer audit --no-dev
