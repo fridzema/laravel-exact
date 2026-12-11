@@ -1,0 +1,78 @@
+{
+    "name": "fridzema/laravel-exact",
+    "description": "Exact Online for Laravel: safe OAuth, encrypted tokens, rate limits and picqer's API models",
+    "keywords": [
+        "laravel",
+        "exact",
+        "exact-online",
+        "oauth",
+        "picqer"
+    ],
+    "homepage": "https://github.com/fridzema/laravel-exact",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Robert Fridzema",
+            "email": "fridzema@gmail.com",
+            "role": "Developer"
+        }
+    ],
+    "require": {
+        "php": "^8.3",
+        "illuminate/contracts": "^12.0||^13.0",
+        "picqer/exact-php-client": "^4.10",
+        "spatie/laravel-package-tools": "^1.93"
+    },
+    "require-dev": {
+        "larastan/larastan": "^3.0",
+        "laravel/pint": "^1.14",
+        "nunomaduro/collision": "^8.8",
+        "orchestra/testbench": "^11.0||^10.0",
+        "pestphp/pest": "^4.0",
+        "pestphp/pest-plugin-arch": "^4.0",
+        "pestphp/pest-plugin-laravel": "^4.0",
+        "phpstan/extension-installer": "^1.4",
+        "phpstan/phpstan-deprecation-rules": "^2.0",
+        "phpstan/phpstan-phpunit": "^2.0",
+        "phpstan/phpstan-strict-rules": "^2.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Fridzema\\Exact\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Fridzema\\Exact\\Tests\\": "tests/",
+            "Workbench\\App\\": "workbench/app/"
+        }
+    },
+    "scripts": {
+        "post-autoload-dump": "@composer run prepare",
+        "prepare": "@php vendor/bin/testbench package:discover --ansi",
+        "analyse": "vendor/bin/phpstan analyse",
+        "test": "vendor/bin/pest",
+        "test-coverage": "vendor/bin/pest --coverage",
+        "format": "vendor/bin/pint",
+        "mutate": "vendor/bin/pest --mutate --path=src --covered-only --parallel"
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "pestphp/pest-plugin": true,
+            "phpstan/extension-installer": true
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Fridzema\\Exact\\ExactServiceProvider"
+            ],
+            "aliases": {
+                "Exact": "Fridzema\\Exact\\Facades\\Exact"
+            }
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
