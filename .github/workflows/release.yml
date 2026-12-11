@@ -1,72 +1,95 @@
 name: Release
 
+# Releases are cut by hand, from a commit on main whose CHANGELOG.md already has a
+# section for the version. The workflow checks that exact commit, tags that commit, and
+# verifies the tag before publishing. Nothing is committed after the tag.
 on:
-  workflow_run:
-    workflows: ["run-tests"]
-    branches: [main]
-    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, such as v0.1.0-alpha.2'
+        required: true
+        type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
-    if: github.event.workflow_run.conclusion == 'success' && vars.RELEASES_ENABLED == 'true'
+    timeout-minutes: 15
+    if: github.ref == 'refs/heads/main'
+
+    env:
+      VERSION: ${{ inputs.version }}
+      CANDIDATE: ${{ github.sha }}
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - name: Checkout the candidate commit
+        uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
-      - name: Bump version and push tag
-        id: tag
-        uses: mathieudutour/github-tag-action@v6.2
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          default_bump: patch
-          release_branches: main
-          fetch_all_tags: true
-
-      - name: Create GitHub Release
-        if: steps.tag.outputs.new_tag
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.tag.outputs.new_tag }}
-          name: ${{ steps.tag.outputs.new_tag }}
-          body: ${{ steps.tag.outputs.changelog }}
-
-      - name: Update CHANGELOG
-        if: steps.tag.outputs.new_tag
-        env:
-          NEW_VERSION: ${{ steps.tag.outputs.new_version }}
-          CHANGELOG_BODY: ${{ steps.tag.outputs.changelog }}
+      - name: Check the version and the changelog
         run: |
-          DATE=$(date +%Y-%m-%d)
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "Not a version: $VERSION"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then echo "Tag $VERSION already exists"; exit 1; fi
+          grep -q "^## ${VERSION} - " CHANGELOG.md || { echo "CHANGELOG.md has no '## ${VERSION} - <date>' section"; exit 1; }
 
-          {
-            echo "# Changelog"
-            echo ""
-            echo "All notable changes to \`laravel-exact\` will be documented in this file."
-            echo ""
-            echo "## ${NEW_VERSION} - ${DATE}"
-            echo ""
-            echo "${CHANGELOG_BODY}"
-            echo ""
-            if [ -f CHANGELOG.md ]; then
-              tail -n +4 CHANGELOG.md
-            fi
-          } > CHANGELOG.tmp
-          mv CHANGELOG.tmp CHANGELOG.md
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          coverage: none
 
-      - name: Commit CHANGELOG
-        if: steps.tag.outputs.new_tag
+      - name: Install dependencies
+        run: composer update --prefer-stable --prefer-dist --no-interaction
+
+      - name: Validate and audit
+        run: |
+          composer validate --strict
+          composer audit --no-dev
+
+      - name: Check code style
+        run: vendor/bin/pint --test
+
+      - name: Static analysis
+        run: vendor/bin/phpstan --error-format=github
+
+      - name: Tests
+        run: vendor/bin/pest --ci
+
+      - name: Tag the candidate commit
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add CHANGELOG.md
-          git diff --staged --quiet || git commit -m "chore: update CHANGELOG for ${NEW_VERSION} [skip ci]"
-          git push
-        env:
-          NEW_VERSION: ${{ steps.tag.outputs.new_version }}
+          git tag -a "$VERSION" "$CANDIDATE" -m "$VERSION"
+          git push origin "refs/tags/$VERSION"
+
+      - name: Verify the published tag
+        run: |
+          git fetch --force origin "refs/tags/$VERSION:refs/tags/$VERSION"
+          TAGGED=$(git rev-parse "$VERSION^{commit}")
+          [ "$TAGGED" = "$CANDIDATE" ] || { echo "Tag $VERSION points at $TAGGED, expected $CANDIDATE"; exit 1; }
+
+      - name: Release notes from the changelog
+        run: |
+          awk -v heading="## ${VERSION} - " '
+            index($0, heading) == 1 { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          test -s release-notes.md
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.version }}
+          name: ${{ inputs.version }}
+          body_path: release-notes.md
+          prerelease: ${{ contains(inputs.version, '-') }}

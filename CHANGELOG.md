@@ -2,6 +2,36 @@
 
 All notable changes to `laravel-exact` will be documented in this file.
 
+## v0.1.0-alpha.2 - 2026-12-11
+
+### Changed (may break code written against alpha.1)
+
+- A 5xx on a write (POST, PUT, DELETE) throws `ExactTransportException` instead of `ExactRejectedException`: a 5xx does not prove nothing was stored. Exact's message stays available as `$e->exactMessage`.
+- `ExactRejectedException::$exactMessage` holds only Exact's own message, or is empty. A gateway or proxy page goes into `getMessage()` as a short excerpt.
+- Exception messages no longer contain URLs, filters or raw answers.
+- `ExactConnection::refresh()` only refreshes an expired access token and returns whether it stored a new pair; pass `force: true` for the old behaviour. `exact:refresh` gained `--force`.
+- `ExactRateLimited::$division` is `?int`: null for calls without a division.
+- `picqer()` and `model()` throw `ExactNotConnectedException` when there are no usable tokens.
+- Malformed `division`, `allowed_divisions` or `require_allowed_divisions` values throw `ExactConfigurationException` instead of being read loosely.
+- `OAuthState` stores the connection and an optional owner instead of a plain string; states issued by alpha.1 are refused after the upgrade.
+
+### Added
+
+- `require_allowed_divisions`: an empty `allowed_divisions` then refuses every division.
+- Every outgoing request is checked against the connection's host and allowed divisions, including picqer models, the raw picqer connection and XML/file downloads. Redirects are not followed.
+- Requests of one Exact app run one at a time across processes (`sequential_requests`, `request_wait`).
+- Refresh, reconnect and disconnect share one credential lock. A refused refresh only disconnects the pair it refused. A refreshed pair that cannot be stored is kept in the cache and stored on the next refresh.
+- OAuth states are checked and removed atomically, survive a callback for the wrong connection, and are bound to the browser session when started from the connect route.
+- CI: composer audit, a read-only style check, an install into a fresh Laravel app, and a manual release workflow that tags the commit it tested.
+
+### Fixed
+
+- `lazy()` collected with `iterator_to_array()` lost rows: every page restarted the keys at zero. Paging also stops on a repeated next-page link, a page that is not a collection, a next-page link to another host or division, and no longer follows a stale link after a 204.
+- The connect route answered 500 instead of 404 for an unknown connection.
+- A cache store that cannot keep the OAuth state (null, or array outside tests) failed with a misleading 403 at the callback; `exact:connect` and the connect route now fail with a configuration error.
+- `exact:divisions` failed when no division was configured and the user's current division was not in `allowed_divisions`.
+- A connection name with a dot could reach nested configuration.
+
 ## v0.1.0-alpha.1 - 2026-12-11
 
 First version.

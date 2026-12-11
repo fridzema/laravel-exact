@@ -65,3 +65,33 @@ jobs:
 
       - name: Execute tests
         run: vendor/bin/pest --ci
+
+  consumer-install:
+    name: Install into a fresh Laravel app
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: test
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          path: package
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          coverage: none
+
+      - name: Create a Laravel app and install the package from this commit
+        run: |
+          composer create-project laravel/laravel app --prefer-dist --no-interaction
+          cd app
+          composer config repositories.local '{"type": "path", "url": "../package", "options": {"symlink": false}}'
+          composer require "fridzema/laravel-exact:*@dev" --no-interaction
+          php artisan vendor:publish --tag=exact-config --no-interaction
+          php artisan vendor:publish --tag=exact-migrations --no-interaction
+          php artisan migrate --no-interaction --force
+          php artisan list exact | grep -q 'exact:connect'
+          php artisan route:list --name=exact.callback | grep -q 'exact/callback'
