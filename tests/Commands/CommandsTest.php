@@ -6,6 +6,7 @@ use Carbon\CarbonImmutable;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Http;
 
 function connectDefault(int $secondsLeft = 600): void
@@ -17,11 +18,12 @@ it('shows the status of a connected connection', function (): void {
     connectDefault();
     Http::fake(['https://start.exactonline.nl/api/v1/current/Me*' => Http::response(['d' => ['results' => [['CurrentDivision' => 42]]]])]);
 
-    $this->artisan('exact:status')
-        ->expectsOutputToContain('Connected')
-        ->expectsOutputToContain('yes')
-        ->expectsOutputToContain('42')
-        ->assertSuccessful();
+    $exitCode = Artisan::call('exact:status');
+    $output = Artisan::output();
+
+    expect($exitCode)->toBe(0)
+        ->and($output)->toMatch('/Connected\s+\|\s+yes/')
+        ->and($output)->toMatch('/Current division in Exact\s+\|\s+42/');
 });
 
 it('fails the status of a connection without tokens', function (): void {

@@ -41,6 +41,10 @@ final class PicqerClientFactory
             'handler' => Http::withMiddleware($middleware)->buildHandlerStack(),
             'timeout' => is_int($timeout) ? $timeout : 30,
             'connect_timeout' => 10,
+            // Laravel 12's fake and before-sending handlers read these options, which only
+            // PendingRequest::send() sets.
+            'laravel_data' => [],
+            'on_stats' => static function (): void {},
         ]);
     }
 }
