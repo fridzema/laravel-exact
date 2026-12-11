@@ -21,7 +21,16 @@ final class DivisionsCommand extends Command
         try {
             $rows = [];
 
-            foreach ($manager->connection($name)->lazy('system/Divisions', ['$select' => 'Code,Description']) as $division) {
+            $connection = $manager->connection($name);
+
+            if ($connection->config()->division === null) {
+                // Without a configured division, list from the user's current one.
+                $me = $connection->get('current/Me', ['$select' => 'CurrentDivision']);
+                $current = is_array($me[0] ?? null) ? ($me[0]['CurrentDivision'] ?? null) : null;
+                $connection = $connection->division(is_numeric($current) ? (int) $current : 0);
+            }
+
+            foreach ($connection->lazy('system/Divisions', ['$select' => 'Code,Description']) as $division) {
                 if (is_array($division)) {
                     $rows[] = [$division['Code'] ?? '', $division['Description'] ?? ''];
                 }

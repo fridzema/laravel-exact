@@ -13,6 +13,7 @@ use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\RateLimits\RateLimitHeaders;
 use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\TransferException;
 use Illuminate\Http\Client\ConnectionException;
 use Picqer\Financials\Exact\ApiException;
 use Psr\Http\Message\ResponseInterface;
@@ -48,6 +49,10 @@ final class ErrorTranslator
 
         if ($badResponse instanceof BadResponseException) {
             return $this->fromResponse($badResponse->getResponse(), $exception, $connection);
+        }
+
+        if (self::find($exception, TransferException::class) !== null) {
+            return new ExactTransportException('Exact could not be reached: '.$exception->getMessage(), 0, $exception);
         }
 
         if ($exception instanceof ApiException) {

@@ -64,7 +64,7 @@ final class TokenRefresher
             throw new ExactConfigurationException('The cache store "'.ExactCache::storeName().'" cannot hold locks; set exact.lock_store.');
         }
 
-        $lock = $store->lock("exact:refresh:{$this->connection}", 30);
+        $lock = $store->lock("exact:refresh:{$this->connection}", self::lockSeconds());
 
         try {
             $lock->block(20);
@@ -81,6 +81,17 @@ final class TokenRefresher
     public function forceNextRefresh(): void
     {
         $this->forceNextRefresh = true;
+    }
+
+    /**
+     * The lock must outlive the slowest token request, or a second worker could refresh
+     * with a refresh token Exact has already rotated and disconnect the connection.
+     */
+    public static function lockSeconds(): int
+    {
+        $timeout = config('exact.timeout');
+
+        return max(30, (is_int($timeout) ? $timeout : 30) + 15);
     }
 
     public function reload(Connection $picqer): void

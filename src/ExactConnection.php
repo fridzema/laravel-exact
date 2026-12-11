@@ -273,11 +273,11 @@ final class ExactConnection
     {
         $path = ltrim($path, '/');
 
-        if (preg_match('#^https?://#i', $path) === 1) {
-            return $path;
-        }
-
         $api = $this->config->baseUrl.'/api/v1/';
+
+        if (preg_match('#^https?://#i', $path) === 1) {
+            return $this->checkedAbsoluteUrl($path, $api);
+        }
 
         if (str_starts_with($path, 'current/')) {
             return $api.$path;
@@ -288,6 +288,33 @@ final class ExactConnection
         }
 
         return $api.$this->divisionNumber().'/'.$path;
+    }
+
+    /**
+     * An absolute URL is only sent when it points at this connection's Exact API and at
+     * an allowed division, so neither the token nor a request can leave that boundary.
+     */
+    private function checkedAbsoluteUrl(string $url, string $api): string
+    {
+        if (strncasecmp($url, $api, strlen($api)) !== 0) {
+            throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" only calls URLs under {$api}.");
+        }
+
+        $segment = explode('/', substr($url, strlen($api)), 2)[0];
+
+        if ($segment === 'current') {
+            return $url;
+        }
+
+        if (! ctype_digit($segment)) {
+            throw new ExactConfigurationException("The Exact URL {$url} names no division.");
+        }
+
+        if (! $this->config->allows((int) $segment)) {
+            throw new ExactConfigurationException("Exact division {$segment} is not allowed for connection \"{$this->config->name}\".");
+        }
+
+        return $url;
     }
 
     /**
