@@ -6,6 +6,7 @@ namespace Fridzema\Exact;
 
 use Fridzema\Exact\Errors\ErrorTranslator;
 use Fridzema\Exact\Http\PicqerClientFactory;
+use Fridzema\Exact\RateLimits\RateLimitStore;
 use Fridzema\Exact\Tokens\TokenRepository;
 
 /**
@@ -21,6 +22,7 @@ final class ExactManager
         private readonly PicqerClientFactory $clients,
         private readonly TokenRepository $tokens,
         private readonly ErrorTranslator $errors,
+        private readonly RateLimitStore $rateLimits,
     ) {}
 
     public function connection(?string $name = null): ExactConnection
@@ -29,7 +31,7 @@ final class ExactManager
 
         if (! isset($this->connections[$name])) {
             $config = ConnectionConfig::fromConfig($name);
-            $this->connections[$name] = new ExactConnection($config, $config->division, $this->clients, $this->tokens, $this->errors);
+            $this->connections[$name] = new ExactConnection($config, $config->division, $this->clients, $this->tokens, $this->errors, $this->rateLimits);
         }
 
         return $this->connections[$name];

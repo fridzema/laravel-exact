@@ -6,12 +6,17 @@ namespace Fridzema\Exact;
 
 use Fridzema\Exact\Errors\ErrorTranslator;
 use Fridzema\Exact\Events\ExactDisconnected;
+use Fridzema\Exact\Events\ExactRateLimited;
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Exceptions\ExactException;
+use Fridzema\Exact\Exceptions\ExactRateLimitedException;
 use Fridzema\Exact\Http\PicqerClientFactory;
+use Fridzema\Exact\RateLimits\RateLimits;
+use Fridzema\Exact\RateLimits\RateLimitStore;
 use Fridzema\Exact\Tokens\TokenRefresher;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Picqer\Financials\Exact\Connection;
+use Psr\Http\Message\ResponseInterface;
 use Throwable;
 
 /**
@@ -28,6 +33,7 @@ final class ExactConnection
         private readonly PicqerClientFactory $clients,
         private readonly TokenRepository $tokens,
         private readonly ErrorTranslator $errors,
+        private readonly RateLimitStore $rateLimits,
     ) {
         if ($division !== null && ! $config->allows($division)) {
             throw new ExactConfigurationException("Exact division {$division} is not allowed for connection \"{$config->name}\".");
@@ -39,7 +45,7 @@ final class ExactConnection
      */
     public function division(int $division): self
     {
-        return new self($this->config, $division, $this->clients, $this->tokens, $this->errors);
+        return new self($this->config, $division, $this->clients, $this->tokens, $this->errors, $this->rateLimits);
     }
 
     public function name(): string
@@ -73,8 +79,11 @@ final class ExactConnection
         $picqer->setExactClientId($this->config->clientId);
         $picqer->setExactClientSecret($this->config->clientSecret);
         $picqer->setRedirectUrl($this->config->redirectUri);
-        $picqer->setDivision($this->divisionNumber());
-        $picqer->setClient($this->clients->make(static function (): void {}));
+        $division = $this->divisionNumber();
+        $picqer->setDivision($division);
+        $picqer->setClient($this->clients->make(function (ResponseInterface $response) use ($division): void {
+            $this->rateLimits->record($this->config->name, $division, $response);
+        }));
         $this->refresher()->attach($picqer);
 
         $stored = $this->tokens->get($this->config->name);
@@ -111,8 +120,22 @@ final class ExactConnection
                 ExactDisconnected::dispatch($this->config->name, 'invalid_grant');
             }
 
-            throw $this->errors->translate($exception, $this->config->name);
+            $translated = $this->errors->translate($exception, $this->config->name);
+
+            if ($translated instanceof ExactRateLimitedException) {
+                ExactRateLimited::dispatch($this->config->name, $this->divisionNumber(), $translated->retryAt, $translated->limit);
+            }
+
+            throw $translated;
         }
+    }
+
+    /**
+     * The last known rate limits of this division.
+     */
+    public function rateLimits(): RateLimits
+    {
+        return $this->rateLimits->get($this->config->name, $this->divisionNumber());
     }
 
     private function refresher(): TokenRefresher

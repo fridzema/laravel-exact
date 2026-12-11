@@ -1,0 +1,136 @@
+<?php
+
+declare(strict_types=1);
+
+use Carbon\CarbonImmutable;
+use Fridzema\Exact\Facades\Exact;
+use Fridzema\Exact\Jobs\Middleware\RespectExactRateLimits;
+use Fridzema\Exact\RateLimits\RateLimitStore;
+use Fridzema\Exact\Tokens\StoredTokens;
+use Fridzema\Exact\Tokens\TokenRepository;
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Support\Facades\Http;
+use Picqer\Financials\Exact\Connection;
+
+beforeEach(function (): void {
+    app(TokenRepository::class)->store('default', new StoredTokens('access', 'refresh', CarbonImmutable::now()->addMinutes(10)));
+});
+
+/**
+ * @return array<string, string>
+ */
+function limitHeaders(int $minuteRemaining, CarbonImmutable $minuteReset, ?int $dailyRemaining = null, ?CarbonImmutable $dailyReset = null): array
+{
+    $headers = [
+        'X-RateLimit-Minutely-Limit' => '60',
+        'X-RateLimit-Minutely-Remaining' => (string) $minuteRemaining,
+        'X-RateLimit-Minutely-Reset' => (string) $minuteReset->getTimestampMs(),
+    ];
+
+    if ($dailyRemaining !== null && $dailyReset !== null) {
+        $headers += [
+            'X-RateLimit-Limit' => '5000',
+            'X-RateLimit-Remaining' => (string) $dailyRemaining,
+            'X-RateLimit-Reset' => (string) $dailyReset->getTimestampMs(),
+        ];
+    }
+
+    return $headers;
+}
+
+final class FakeQueuedJob
+{
+    public ?int $releasedFor = null;
+
+    public function release(int $delay = 0): void
+    {
+        $this->releasedFor = $delay;
+    }
+}
+
+it('records limits from successful and failed responses', function (): void {
+    $now = CarbonImmutable::now()->startOfSecond();
+    Http::fakeSequence()
+        ->push(['d' => ['results' => []]], 200, limitHeaders(59, $now->addSeconds(50), 4999, $now->addHours(6)))
+        ->push('', 429, limitHeaders(0, $now->addSeconds(30)));
+
+    $connection = Exact::connection();
+    $connection->call(fn (Connection $picqer): mixed => $picqer->get('crm/Accounts'));
+
+    $limits = $connection->rateLimits();
+    expect($limits->minutelyRemaining)->toBe(59)
+        ->and($limits->dailyLimit)->toBe(5000)
+        ->and($limits->dailyRemaining)->toBe(4999)
+        ->and($limits->dailyResetAt?->equalTo($now->addHours(6)))->toBeTrue();
+
+    try {
+        $connection->call(fn (Connection $picqer): mixed => $picqer->get('crm/Accounts'));
+    } catch (Throwable) {
+    }
+
+    $limits = $connection->rateLimits();
+    expect($limits->minutelyRemaining)->toBe(0)
+        ->and($limits->minutelyResetAt?->equalTo($now->addSeconds(30)))->toBeTrue()
+        ->and($limits->dailyRemaining)->toBe(4999);
+});
+
+it('keeps limits per division', function (): void {
+    $now = CarbonImmutable::now()->startOfSecond();
+    app(RateLimitStore::class)->record('default', 1, new Response(200, limitHeaders(3, $now->addSeconds(30))));
+
+    expect(Exact::connection()->rateLimits()->minutelyRemaining)->toBe(3)
+        ->and(Exact::connection()->division(2)->rateLimits()->minutelyRemaining)->toBeNull();
+});
+
+it('releases a job until the minute reset', function (): void {
+    $now = CarbonImmutable::now()->startOfSecond();
+    $this->travelTo($now);
+    app(RateLimitStore::class)->record('default', 1, new Response(200, limitHeaders(0, $now->addSeconds(25))));
+    $job = new FakeQueuedJob;
+    $nextCalled = false;
+
+    RespectExactRateLimits::for('default', 1)->handle($job, function () use (&$nextCalled): void {
+        $nextCalled = true;
+    });
+
+    expect($job->releasedFor)->toBe(25)
+        ->and($nextCalled)->toBeFalse();
+});
+
+it('releases a job until the daily reset first', function (): void {
+    $now = CarbonImmutable::now()->startOfSecond();
+    $this->travelTo($now);
+    app(RateLimitStore::class)->record('default', 1, new Response(200, limitHeaders(0, $now->addSeconds(25), 0, $now->addHours(2))));
+    $job = new FakeQueuedJob;
+
+    RespectExactRateLimits::for('default', 1)->handle($job, fn (): null => null);
+
+    expect($job->releasedFor)->toBe(7200);
+});
+
+it('releases a job that needs more calls than remain', function (): void {
+    $now = CarbonImmutable::now()->startOfSecond();
+    $this->travelTo($now);
+    app(RateLimitStore::class)->record('default', 1, new Response(200, limitHeaders(4, $now->addSeconds(10))));
+    $job = new FakeQueuedJob;
+
+    RespectExactRateLimits::for('default', 1, expectedCalls: 5)->handle($job, fn (): null => null);
+
+    expect($job->releasedFor)->toBe(10);
+});
+
+it('passes a job through when limits are unknown or reset', function (): void {
+    $now = CarbonImmutable::now()->startOfSecond();
+    $this->travelTo($now);
+    $passed = 0;
+    $next = function () use (&$passed): void {
+        $passed++;
+    };
+
+    RespectExactRateLimits::for('default', 1)->handle(new FakeQueuedJob, $next);
+
+    app(RateLimitStore::class)->record('default', 1, new Response(200, limitHeaders(0, $now->subSecond())));
+    RespectExactRateLimits::for('default', 1)->handle(new FakeQueuedJob, $next);
+
+    expect($passed)->toBe(2);
+});
