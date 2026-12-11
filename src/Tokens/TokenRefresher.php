@@ -25,6 +25,8 @@ final class TokenRefresher
 {
     private ?Lock $lock = null;
 
+    private bool $forceNextRefresh = false;
+
     public function __construct(
         private readonly string $connection,
         private readonly TokenRepository $tokens,
@@ -73,9 +75,22 @@ final class TokenRefresher
         $this->lock = $lock;
     }
 
+    /**
+     * Make the next refresh happen even when the stored pair has not expired.
+     */
+    public function forceNextRefresh(): void
+    {
+        $this->forceNextRefresh = true;
+    }
+
     public function reload(Connection $picqer): void
     {
         $this->load($picqer);
+
+        if ($this->forceNextRefresh) {
+            $this->forceNextRefresh = false;
+            $picqer->setTokenExpires(0);
+        }
     }
 
     public function persist(Connection $picqer): void

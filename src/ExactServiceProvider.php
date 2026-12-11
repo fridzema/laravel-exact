@@ -5,6 +5,10 @@ declare(strict_types=1);
 namespace Fridzema\Exact;
 
 use Fridzema\Exact\Commands\ConnectCommand;
+use Fridzema\Exact\Commands\DisconnectCommand;
+use Fridzema\Exact\Commands\DivisionsCommand;
+use Fridzema\Exact\Commands\RefreshCommand;
+use Fridzema\Exact\Commands\StatusCommand;
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Spatie\LaravelPackageTools\Package;
@@ -20,6 +24,10 @@ final class ExactServiceProvider extends PackageServiceProvider
             ->hasMigration('create_exact_connections_table')
             ->hasCommands([
                 ConnectCommand::class,
+                StatusCommand::class,
+                RefreshCommand::class,
+                DivisionsCommand::class,
+                DisconnectCommand::class,
             ]);
     }
 

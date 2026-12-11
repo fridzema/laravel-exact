@@ -19,8 +19,7 @@ final class ConnectCommand extends Command
 
     public function handle(ExactManager $manager, OAuthState $states, Authorizer $authorizer): int
     {
-        $name = $this->argument('connection');
-        $name = is_string($name) && $name !== '' ? $name : $manager->defaultConnection();
+        $name = ConnectionArgument::name($this, $manager);
 
         try {
             $config = ConnectionConfig::fromConfig($name);

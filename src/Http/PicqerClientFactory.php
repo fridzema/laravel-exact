@@ -33,9 +33,14 @@ final class PicqerClientFactory
             });
         };
 
-        /** @var Client $client */
-        $client = Http::withMiddleware($middleware)->buildClient();
+        $timeout = config('exact.timeout');
 
-        return $client;
+        // Laravel's handler stack (fakes, recorder, global middleware) plus ours, and a
+        // timeout: picqer sets none.
+        return new Client([
+            'handler' => Http::withMiddleware($middleware)->buildHandlerStack(),
+            'timeout' => is_int($timeout) ? $timeout : 30,
+            'connect_timeout' => 10,
+        ]);
     }
 }
