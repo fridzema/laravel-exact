@@ -1,0 +1,18 @@
+laravel: '@testbench'
+
+providers:
+  - Fridzema\Exact\ExactServiceProvider
+  - Workbench\App\Providers\WorkbenchServiceProvider
+
+migrations:
+  - workbench/database/migrations
+
+workbench:
+  start: '/exact/connect/default'
+  install: true
+  discovers:
+    web: false
+    api: false
+    commands: false
+    components: false
+    views: false

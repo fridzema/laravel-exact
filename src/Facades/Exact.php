@@ -6,6 +6,8 @@ namespace Fridzema\Exact\Facades;
 
 use Fridzema\Exact\ExactConnection;
 use Fridzema\Exact\ExactManager;
+use Fridzema\Exact\Testing\ExactFake;
+use Fridzema\Exact\Tokens\InMemoryTokenRepository;
 use Illuminate\Support\Facades\Facade;
 
 /**
@@ -23,6 +25,17 @@ final class Exact extends Facade
      * @var bool
      */
     protected static $cached = false;
+
+    /**
+     * Connect the given connections with a fake token for tests. Fake the HTTP answers
+     * with Http::fake() and Fridzema\Exact\Testing\ExactResponse.
+     *
+     * @param  list<string>  $connections
+     */
+    public static function fake(array $connections = ['default']): InMemoryTokenRepository
+    {
+        return ExactFake::install($connections);
+    }
 
     protected static function getFacadeAccessor(): string
     {

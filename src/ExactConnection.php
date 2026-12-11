@@ -243,7 +243,8 @@ final class ExactConnection
         $division = $this->division;
         $client->setClient($this->clients->make(function (ResponseInterface $response) use ($division): void {
             if ($division !== null) {
-                $this->rateLimits->record($this->config->name, $division, $response);
+                // Best effort: a cache outage must not turn a successful call into an error.
+                rescue(fn () => $this->rateLimits->record($this->config->name, $division, $response));
             }
         }));
         $this->refresher()->attach($client);

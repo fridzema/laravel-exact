@@ -134,3 +134,12 @@ it('passes a job through when limits are unknown or reset', function (): void {
 
     expect($passed)->toBe(2);
 });
+
+it('still returns the answer when the rate limits cannot be stored', function (): void {
+    config()->set('cache.stores.broken', ['driver' => 'database', 'table' => 'missing_cache_table', 'lock_table' => 'missing_lock_table']);
+    config()->set('exact.lock_store', 'broken');
+    app()->forgetScopedInstances();
+    Http::fake(['*' => Http::response(['d' => ['results' => [['ID' => 'a']]]], 200, limitHeaders(5, CarbonImmutable::now()->addSeconds(30)))]);
+
+    expect(Exact::connection()->get('crm/Accounts'))->toBe([['ID' => 'a']]);
+});
