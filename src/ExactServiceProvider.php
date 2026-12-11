@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Fridzema\Exact;
 
+use Fridzema\Exact\Commands\ConnectCommand;
+use Fridzema\Exact\Exceptions\ExactConfigurationException;
+use Fridzema\Exact\Tokens\TokenRepository;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
 
@@ -13,11 +16,32 @@ final class ExactServiceProvider extends PackageServiceProvider
     {
         $package
             ->name('laravel-exact')
-            ->hasConfigFile('exact');
+            ->hasConfigFile('exact')
+            ->hasMigration('create_exact_connections_table')
+            ->hasCommands([
+                ConnectCommand::class,
+            ]);
     }
 
     public function packageRegistered(): void
     {
         $this->app->scoped(ExactManager::class);
+
+        $this->app->bind(TokenRepository::class, static function (): TokenRepository {
+            $class = config('exact.token_repository');
+
+            $repository = is_string($class) && class_exists($class) ? app()->make($class) : null;
+
+            if (! $repository instanceof TokenRepository) {
+                throw new ExactConfigurationException('exact.token_repository must name a class implementing '.TokenRepository::class.'.');
+            }
+
+            return $repository;
+        });
+    }
+
+    public function packageBooted(): void
+    {
+        ExactRoutes::register();
     }
 }

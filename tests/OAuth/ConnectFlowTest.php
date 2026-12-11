@@ -1,0 +1,148 @@
+<?php
+
+declare(strict_types=1);
+
+use Fridzema\Exact\Events\ExactConnected;
+use Fridzema\Exact\ExactRoutes;
+use Fridzema\Exact\OAuth\OAuthState;
+use Fridzema\Exact\Tokens\TokenRepository;
+use Illuminate\Foundation\Auth\User;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Http;
+
+function fakeTokenEndpoint(): void
+{
+    Http::fake(['https://start.exactonline.nl/api/oauth2/token' => Http::response([
+        'access_token' => 'new-access',
+        'refresh_token' => 'new-refresh',
+        'expires_in' => '600',
+        'token_type' => 'bearer',
+    ])]);
+}
+
+function enableConnectRoute(): void
+{
+    config()->set('exact.routes.connect.enabled', true);
+    ExactRoutes::register();
+}
+
+it('rejects a callback without state, with a reused state, or with an expired state', function (): void {
+    fakeTokenEndpoint();
+
+    $this->get('/exact/callback/default?code=abc')->assertForbidden();
+
+    $state = app(OAuthState::class)->issue('default');
+    $this->get("/exact/callback/default?code=abc&state={$state}")->assertOk();
+    $this->get("/exact/callback/default?code=abc&state={$state}")->assertForbidden();
+
+    $expired = app(OAuthState::class)->issue('default');
+    $this->travel(11)->minutes();
+    $this->get("/exact/callback/default?code=abc&state={$expired}")->assertForbidden();
+});
+
+it('rejects a state issued for another connection', function (): void {
+    fakeTokenEndpoint();
+    $state = app(OAuthState::class)->issue('other');
+
+    $this->get("/exact/callback/default?code=abc&state={$state}")->assertForbidden();
+
+    expect(app(TokenRepository::class)->get('default'))->toBeNull();
+});
+
+it('stores tokens and fires ExactConnected on a valid callback', function (): void {
+    Event::fake([ExactConnected::class]);
+    fakeTokenEndpoint();
+    $state = app(OAuthState::class)->issue('default');
+
+    $this->get("/exact/callback/default?code=abc&state={$state}")
+        ->assertOk()
+        ->assertSee('Connected to Exact');
+
+    expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('new-refresh');
+    Event::assertDispatched(ExactConnected::class, fn (ExactConnected $event): bool => $event->connection === 'default');
+    Http::assertSent(fn (Request $request): bool => $request->isForm()
+        && $request['grant_type'] === 'authorization_code'
+        && $request['code'] === 'abc'
+        && $request['redirect_uri'] === 'https://app.test/exact/callback/default'
+        && $request['client_id'] === 'client-id'
+        && $request['client_secret'] === 'client-secret');
+});
+
+it('answers 400 and stores nothing when Exact returns error=access_denied', function (): void {
+    Http::fake();
+    $state = app(OAuthState::class)->issue('default');
+
+    $this->get("/exact/callback/default?error=access_denied&state={$state}")
+        ->assertStatus(400)
+        ->assertSee('access_denied');
+
+    expect(app(TokenRepository::class)->get('default'))->toBeNull()
+        ->and(app(OAuthState::class)->pull($state, 'default'))->toBeFalse();
+    Http::assertNothingSent();
+});
+
+it('answers 502 when Exact refuses the code', function (): void {
+    Http::fake(['*' => Http::response(['error' => 'invalid_grant', 'error_description' => 'Code expired'], 400)]);
+    $state = app(OAuthState::class)->issue('default');
+
+    $this->get("/exact/callback/default?code=abc&state={$state}")
+        ->assertStatus(502)
+        ->assertSee('Code expired');
+
+    expect(app(TokenRepository::class)->get('default'))->toBeNull();
+});
+
+it('redirects to after_connect_redirect when set', function (): void {
+    fakeTokenEndpoint();
+    config()->set('exact.routes.after_connect_redirect', '/settings/exact');
+    $state = app(OAuthState::class)->issue('default');
+
+    $this->get("/exact/callback/default?code=abc&state={$state}")->assertRedirect('/settings/exact');
+});
+
+it('hides the start route unless enabled', function (): void {
+    $this->actingAs(new User)->get('/exact/connect/default')->assertNotFound();
+});
+
+it('requires the gate on the start route', function (): void {
+    enableConnectRoute();
+    $user = new User;
+
+    $this->actingAs($user)->get('/exact/connect/default')->assertForbidden();
+
+    Gate::define('manage-exact', fn (User $user): bool => true);
+    $response = $this->actingAs($user)->get('/exact/connect/default')->assertRedirect();
+
+    $location = (string) $response->headers->get('Location');
+    expect($location)->toStartWith('https://start.exactonline.nl/api/oauth2/auth?')
+        ->and($location)->toContain('client_id=client-id')
+        ->and($location)->toContain('redirect_uri=https%3A%2F%2Fapp.test%2Fexact%2Fcallback%2Fdefault');
+
+    parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+    expect(app(OAuthState::class)->pull((string) $query['state'], 'default'))->toBeTrue();
+});
+
+it('prints a connect URL with a fresh state', function (): void {
+    $this->artisan('exact:connect')
+        ->expectsOutputToContain('https://start.exactonline.nl/api/oauth2/auth?')
+        ->assertSuccessful();
+});
+
+it('makes the printed state usable once', function (): void {
+    Artisan::call('exact:connect', ['connection' => 'default']);
+    preg_match('/state=([A-Za-z0-9]+)/', Artisan::output(), $match);
+
+    expect(app(OAuthState::class)->pull($match[1], 'default'))->toBeTrue()
+        ->and(app(OAuthState::class)->pull($match[1], 'default'))->toBeFalse();
+});
+
+it('fails the connect command when credentials are missing', function (): void {
+    config()->set('exact.connections.default.client_id', null);
+
+    $this->artisan('exact:connect')
+        ->expectsOutputToContain('needs client_id, client_secret and redirect_uri')
+        ->assertFailed();
+});
