@@ -26,6 +26,8 @@ All notable changes to `laravel-exact` will be documented in this file.
 
 ### Fixed
 
+- Installing into a new Laravel app failed on Guzzle 8: the README now installs with `-W`, which moves Guzzle to 7.x as `picqer/exact-php-client` requires.
+
 - `lazy()` collected with `iterator_to_array()` lost rows: every page restarted the keys at zero. Paging also stops on a repeated next-page link, a page that is not a collection, a next-page link to another host or division, and no longer follows a stale link after a 204.
 - The connect route answered 500 instead of 404 for an unknown connection.
 - A cache store that cannot keep the OAuth state (null, or array outside tests) failed with a misleading 403 at the callback; `exact:connect` and the connect route now fail with a configuration error.
