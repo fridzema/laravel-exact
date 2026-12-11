@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Fridzema\Exact\Commands;
 
 use Fridzema\Exact\ExactManager;
+use Fridzema\Exact\Exceptions\ExactException;
+use Fridzema\Exact\Tokens\CredentialLock;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Illuminate\Console\Command;
 
@@ -26,7 +28,15 @@ final class DisconnectCommand extends Command
             return self::FAILURE;
         }
 
-        $tokens->forget($name);
+        try {
+            // Under the credential lock, so a refresh in flight cannot store its pair again.
+            CredentialLock::run($name, static fn () => $tokens->forget($name));
+        } catch (ExactException $exception) {
+            $this->error($exception->getMessage());
+
+            return self::FAILURE;
+        }
+
         $this->info("Forgot the tokens of Exact connection \"{$name}\". Run exact:connect to connect again.");
 
         return self::SUCCESS;

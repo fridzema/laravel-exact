@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
+use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
@@ -70,6 +71,64 @@ it('pages through __next', function (): void {
     Http::assertSentCount(2);
     Http::assertSent(fn (Request $request): bool => $request->url() === $next);
 });
+
+it('keeps every row when the pages are collected with their keys', function (): void {
+    Http::fakeSequence()
+        ->push(['d' => ['results' => [['ID' => 'a'], ['ID' => 'b']], '__next' => API.'/1/crm/Accounts?$skiptoken=2']])
+        ->push(['d' => ['results' => [['ID' => 'c']], '__next' => API.'/1/crm/Accounts?$skiptoken=3']])
+        ->push(['d' => ['results' => [['ID' => 'd'], ['ID' => 'e']]]]);
+
+    expect(iterator_to_array(Exact::connection()->lazy('crm/Accounts')))
+        ->toBe([['ID' => 'a'], ['ID' => 'b'], ['ID' => 'c'], ['ID' => 'd'], ['ID' => 'e']]);
+});
+
+it('ends paging on a 204 even though picqer still holds the earlier link', function (): void {
+    Http::fakeSequence()
+        ->push(['d' => ['results' => [['ID' => 'a']], '__next' => API.'/1/crm/Accounts?$skiptoken=2']])
+        ->push('', 204);
+
+    expect(iterator_to_array(Exact::connection()->lazy('crm/Accounts')))->toBe([['ID' => 'a']]);
+    Http::assertSentCount(2);
+});
+
+it('ends paging on an empty collection', function (): void {
+    Http::fake([API.'/1/crm/Accounts*' => Http::response(['d' => ['results' => []]])]);
+
+    expect(iterator_to_array(Exact::connection()->lazy('crm/Accounts')))->toBe([]);
+});
+
+it('refuses a page that is not a collection', function (): void {
+    Http::fake([API.'/1/crm/Accounts*' => Http::response(['d' => ['ID' => 'a', 'Name' => 'One']])]);
+
+    expect(fn () => iterator_to_array(Exact::connection()->lazy('crm/Accounts')))
+        ->toThrow(ExactTransportException::class, 'Exact answered a page request with something other than a collection.');
+});
+
+it('stops when Exact repeats a next-page link', function (): void {
+    $next = API.'/1/crm/Accounts?$skiptoken=2';
+    Http::fakeSequence()
+        ->push(['d' => ['results' => [['ID' => 'a']], '__next' => $next]])
+        ->push(['d' => ['results' => [['ID' => 'b']], '__next' => $next]])
+        ->push(['d' => ['results' => [['ID' => 'c']]]]);
+
+    expect(fn () => iterator_to_array(Exact::connection()->lazy('crm/Accounts')))
+        ->toThrow(ExactTransportException::class, 'Exact sent the same next-page link twice.');
+    Http::assertSentCount(2);
+});
+
+it('refuses a next-page link to another host or a division that is not allowed', function (string $next): void {
+    config()->set('exact.connections.default.allowed_divisions', [1]);
+    Http::fakeSequence()
+        ->push(['d' => ['results' => [['ID' => 'a']], '__next' => $next]])
+        ->push(['d' => ['results' => [['ID' => 'b']]]]);
+
+    expect(fn () => iterator_to_array(Exact::connection()->lazy('crm/Accounts')))
+        ->toThrow(ExactConfigurationException::class);
+    Http::assertSentCount(1);
+})->with([
+    'other division' => API.'/2/crm/Accounts?$skiptoken=2',
+    'other host' => 'https://evil.example/api/v1/1/crm/Accounts?$skiptoken=2',
+]);
 
 it('sends JSON bodies on post and put and returns the row', function (): void {
     Http::fake([

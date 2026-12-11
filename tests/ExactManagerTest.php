@@ -2,11 +2,20 @@
 
 declare(strict_types=1);
 
+use Carbon\CarbonImmutable;
 use Fridzema\Exact\ExactConnection;
 use Fridzema\Exact\ExactManager;
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
+use Fridzema\Exact\Exceptions\ExactNotConnectedException;
 use Fridzema\Exact\Facades\Exact;
+use Fridzema\Exact\Tokens\StoredTokens;
+use Fridzema\Exact\Tokens\TokenRepository;
 use Illuminate\Support\Facades\Http;
+
+function connectManagerDefault(): void
+{
+    app(TokenRepository::class)->store('default', new StoredTokens('access', 'refresh', CarbonImmutable::now()->addMinutes(10)));
+}
 
 it('resolves the default connection and its division', function (): void {
     $connection = Exact::connection();
@@ -53,13 +62,24 @@ it('accepts any division when allowed_divisions is empty', function (): void {
 });
 
 it('configures picqer from the connection config', function (): void {
+    connectManagerDefault();
     $picqer = Exact::connection()->division(5)->picqer();
 
     expect($picqer->getDivision())->toBe(5)
         ->and($picqer->getAuthUrl())->toStartWith('https://start.exactonline.nl/api/oauth2/auth?client_id=client-id&redirect_uri=');
 });
 
+it('refuses picqer access without usable tokens', function (): void {
+    expect(fn () => Exact::connection()->picqer())->toThrow(ExactNotConnectedException::class);
+
+    connectManagerDefault();
+    app(TokenRepository::class)->markDisconnected('default', 'invalid_grant');
+
+    expect(fn () => Exact::connection()->picqer())->toThrow(ExactNotConnectedException::class);
+});
+
 it('gives each scope its own picqer connection', function (): void {
+    connectManagerDefault();
     $first = app(ExactManager::class)->connection()->picqer();
     expect(app(ExactManager::class)->connection()->picqer())->toBe($first);
 

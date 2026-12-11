@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Fridzema\Exact\Events\ExactConnected;
 use Fridzema\Exact\ExactRoutes;
 use Fridzema\Exact\OAuth\OAuthState;
+use Fridzema\Exact\Support\ExactCache;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Illuminate\Foundation\Auth\User;
 use Illuminate\Http\Client\Request;
@@ -95,6 +96,34 @@ it('answers 502 when Exact refuses the code', function (): void {
     expect(app(TokenRepository::class)->get('default'))->toBeNull();
 });
 
+it('answers 502 without showing a partial token pair', function (): void {
+    Http::fake(['*' => Http::response(['access_token' => 'secret-access-token'])]);
+    $state = app(OAuthState::class)->issue('default');
+
+    $response = $this->get("/exact/callback/default?code=abc&state={$state}")->assertStatus(502);
+
+    expect($response->getContent())->toBe('Exact answered without a token pair.')
+        ->and(app(TokenRepository::class)->get('default'))->toBeNull();
+});
+
+it('answers 502 with a neutral message when the token endpoint fails', function (): void {
+    Http::fake(['*' => Http::response('<html>Bad gateway</html>', 502)]);
+    $state = app(OAuthState::class)->issue('default');
+
+    $response = $this->get("/exact/callback/default?code=abc&state={$state}")->assertStatus(502);
+
+    expect($response->getContent())->toBe('Exact failed with HTTP 502.');
+});
+
+it('does not quote a token endpoint answer without an OAuth error', function (): void {
+    Http::fake(['*' => Http::response('<html>Secret page</html>', 403)]);
+    $state = app(OAuthState::class)->issue('default');
+
+    $response = $this->get("/exact/callback/default?code=abc&state={$state}")->assertStatus(502);
+
+    expect($response->getContent())->toBe('Exact did not connect (HTTP 403).');
+});
+
 it('redirects to after_connect_redirect when set', function (): void {
     fakeTokenEndpoint();
     config()->set('exact.routes.after_connect_redirect', '/settings/exact');
@@ -122,7 +151,75 @@ it('requires the gate on the start route', function (): void {
         ->and($location)->toContain('redirect_uri=https%3A%2F%2Fapp.test%2Fexact%2Fcallback%2Fdefault');
 
     parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
-    expect(app(OAuthState::class)->pull((string) $query['state'], 'default'))->toBeTrue();
+    expect(app(OAuthState::class)->pull((string) $query['state'], 'default', OAuthState::sessionOwner(session()->getId())))->toBeTrue();
+});
+
+it('binds a browser-started state to the session that started it', function (): void {
+    enableConnectRoute();
+    fakeTokenEndpoint();
+    Gate::define('manage-exact', fn (User $user): bool => true);
+
+    $location = (string) $this->actingAs(new User)->get('/exact/connect/default')->headers->get('Location');
+    $session = session()->getId();
+    parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+    $state = (string) $query['state'];
+
+    expect(app(OAuthState::class)->pull($state, 'default'))->toBeFalse()
+        ->and(app(OAuthState::class)->pull($state, 'default', OAuthState::sessionOwner('another-browser')))->toBeFalse();
+
+    $this->get("/exact/callback/default?code=abc&state={$state}")->assertForbidden();
+    $this->withCookie((string) config('session.cookie'), $session)
+        ->get("/exact/callback/default?code=abc&state={$state}")
+        ->assertOk();
+});
+
+it('does not use up a state on a callback for another connection', function (): void {
+    fakeTokenEndpoint();
+    $state = app(OAuthState::class)->issue('default');
+
+    $this->get("/exact/callback/other?code=abc&state={$state}")->assertForbidden();
+    $this->get("/exact/callback/default?code=abc&state={$state}")->assertOk();
+});
+
+it('lets only one of two simultaneous callbacks use a state', function (): void {
+    $state = app(OAuthState::class)->issue('default');
+    $held = ExactCache::lockProvider()->lock('exact:oauth-state:'.hash('sha256', $state).':lock', 10);
+    $held->get();
+
+    expect(app(OAuthState::class)->pull($state, 'default'))->toBeFalse();
+
+    $held->release();
+
+    expect(app(OAuthState::class)->pull($state, 'default'))->toBeTrue();
+});
+
+it('answers 404 on the start route for an unknown connection, after the gate', function (): void {
+    enableConnectRoute();
+    $user = new User;
+
+    $this->actingAs($user)->get('/exact/connect/missing')->assertForbidden();
+
+    Gate::define('manage-exact', fn (User $user): bool => true);
+
+    $this->actingAs($user)->get('/exact/connect/missing')->assertNotFound();
+    $this->actingAs($user)->get('/exact/connect/default.client_id')->assertNotFound();
+});
+
+it('fails the connect command clearly when the cache store cannot keep the state', function (): void {
+    config()->set('cache.stores.nolock', ['driver' => 'null']);
+    config()->set('exact.lock_store', 'nolock');
+
+    $this->artisan('exact:connect')
+        ->expectsOutputToContain('The cache store "nolock" cannot hold locks; set exact.lock_store.')
+        ->assertFailed();
+});
+
+it('refuses the array store for connecting outside tests', function (): void {
+    $this->app['env'] = 'production';
+
+    $this->artisan('exact:connect')
+        ->expectsOutputToContain('forgets the connect link when this process ends')
+        ->assertFailed();
 });
 
 it('prints a connect URL with a fresh state', function (): void {

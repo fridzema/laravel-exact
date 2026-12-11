@@ -7,7 +7,9 @@ namespace Fridzema\Exact\Exceptions;
 use Throwable;
 
 /**
- * Exact answered and refused the request, so nothing was created or changed.
+ * Exact answered and refused the request: a 4xx, or a failed read. Nothing was created
+ * or changed. $exactMessage holds Exact's own message when it sent one, otherwise it is
+ * empty; the HTTP status and a short excerpt of the answer are in getMessage().
  */
 final class ExactRejectedException extends ExactException
 {

@@ -23,6 +23,7 @@ final class ConnectCommand extends Command
 
         try {
             $config = ConnectionConfig::fromConfig($name);
+            $state = $states->issue($name);
         } catch (ExactConfigurationException $exception) {
             $this->error($exception->getMessage());
 
@@ -30,7 +31,7 @@ final class ConnectCommand extends Command
         }
 
         $this->line('Open this address, sign in to Exact and approve the app (valid for '.OAuthState::MINUTES.' minutes):');
-        $this->line($authorizer->url($config, $states->issue($name)));
+        $this->line($authorizer->url($config, $state));
 
         return self::SUCCESS;
     }

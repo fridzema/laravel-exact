@@ -1,0 +1,68 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Fridzema\Exact\Tokens;
+
+use Fridzema\Exact\Exceptions\ExactTransportException;
+use Fridzema\Exact\Support\ExactCache;
+use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+
+/**
+ * The one lock around every change to a connection's credentials: a token refresh,
+ * storing a new connection from the callback, marking it disconnected and forgetting it.
+ * Exact rotates the refresh token on each of those, so two of them must never overlap.
+ */
+final class CredentialLock
+{
+    public const int WAIT_SECONDS = 20;
+
+    /**
+     * Acquire the lock, waiting up to WAIT_SECONDS for another holder.
+     *
+     * @throws ExactTransportException when another holder keeps it too long
+     */
+    public static function acquire(string $connection): Lock
+    {
+        $lock = ExactCache::lockProvider()->lock("exact:refresh:{$connection}", self::seconds());
+
+        try {
+            $lock->block(self::WAIT_SECONDS);
+        } catch (LockTimeoutException $exception) {
+            throw new ExactTransportException("Timed out waiting for another change to the tokens of Exact connection \"{$connection}\".", 0, $exception);
+        }
+
+        return $lock;
+    }
+
+    /**
+     * Run $callback while holding the lock.
+     *
+     * @template T
+     *
+     * @param  callable(): T  $callback
+     * @return T
+     */
+    public static function run(string $connection, callable $callback): mixed
+    {
+        $lock = self::acquire($connection);
+
+        try {
+            return $callback();
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * The lock must outlive the slowest token request, or a second worker could refresh
+     * with a refresh token Exact has already rotated and disconnect the connection.
+     */
+    public static function seconds(): int
+    {
+        $timeout = config('exact.timeout');
+
+        return max(30, (is_int($timeout) ? $timeout : 30) + 15);
+    }
+}
