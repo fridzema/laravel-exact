@@ -22,5 +22,13 @@ class TestCase extends Orchestra
     public function getEnvironmentSetUp($app): void
     {
         config()->set('database.default', 'testing');
+        config()->set('exact.connections.default', [
+            'base_url' => 'https://start.exactonline.nl',
+            'client_id' => 'client-id',
+            'client_secret' => 'client-secret',
+            'redirect_uri' => 'https://app.test/exact/callback/default',
+            'division' => 1,
+            'allowed_divisions' => [],
+        ]);
     }
 }

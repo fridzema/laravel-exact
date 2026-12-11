@@ -15,4 +15,9 @@ final class ExactServiceProvider extends PackageServiceProvider
             ->name('laravel-exact')
             ->hasConfigFile('exact');
     }
+
+    public function packageRegistered(): void
+    {
+        $this->app->scoped(ExactManager::class);
+    }
 }
