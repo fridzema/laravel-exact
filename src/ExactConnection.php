@@ -9,21 +9,27 @@ use Fridzema\Exact\Events\ExactDisconnected;
 use Fridzema\Exact\Events\ExactRateLimited;
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Exceptions\ExactException;
+use Fridzema\Exact\Exceptions\ExactNotConnectedException;
 use Fridzema\Exact\Exceptions\ExactRateLimitedException;
+use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Http\PicqerClientFactory;
 use Fridzema\Exact\RateLimits\RateLimits;
 use Fridzema\Exact\RateLimits\RateLimitStore;
+use Fridzema\Exact\Tokens\CredentialLock;
 use Fridzema\Exact\Tokens\TokenRefresher;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Generator;
 use Picqer\Financials\Exact\Connection;
 use Picqer\Financials\Exact\Model;
+use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Throwable;
 
 /**
- * One Exact connection pointed at one division. Every call is checked against the
- * connection's allowed divisions before it is sent.
+ * One Exact connection pointed at one division. The division of the connection, absolute
+ * URLs and next-page links are checked up front, and every request is checked again just
+ * before it leaves (guard()), whoever built it: this class, a picqer model or the raw
+ * picqer connection.
  */
 final class ExactConnection
 {
@@ -40,7 +46,7 @@ final class ExactConnection
         private readonly RateLimitStore $rateLimits,
     ) {
         if ($division !== null && ! $config->allows($division)) {
-            throw new ExactConfigurationException("Exact division {$division} is not allowed for connection \"{$config->name}\".");
+            throw new ExactConfigurationException($config->refusal($division));
         }
     }
 
@@ -95,15 +101,33 @@ final class ExactConnection
     public function lazy(string $path, array $query = []): Generator
     {
         $url = $this->url($path);
+        $seen = [];
 
         while ($url !== null) {
-            [$rows, $url] = $this->call(fn (Connection $picqer): array => [
-                self::rows($picqer->get($url, $query)),
-                $picqer->nextUrl,
-            ]);
+            $seen[$url] = true;
+
+            [$rows, $next] = $this->call(static function (Connection $picqer) use ($url, $query): array {
+                self::forgetNextLink($picqer);
+                $rows = $picqer->get($url, $query);
+
+                return [$rows, $picqer->nextUrl];
+            });
             $query = [];
 
-            yield from $rows;
+            if (! is_array($rows) || ! array_is_list($rows)) {
+                throw new ExactTransportException('Exact answered a page request with something other than a collection.');
+            }
+
+            if (is_string($next) && isset($seen[$next])) {
+                throw new ExactTransportException('Exact sent the same next-page link twice.');
+            }
+
+            $url = is_string($next) ? $this->checkedAbsoluteUrl($next, $this->config->baseUrl.'/api/v1/') : null;
+
+            // One yield per row, so keys keep counting up across pages.
+            foreach ($rows as $row) {
+                yield $row;
+            }
         }
     }
 
@@ -159,12 +183,18 @@ final class ExactConnection
 
     /**
      * The picqer connection behind this one, for anything this package does not wrap.
+     *
+     * @throws ExactConfigurationException when the connection has no division
+     * @throws ExactNotConnectedException when the connection has no usable tokens
      */
     public function picqer(): Connection
     {
         $this->divisionNumber();
 
-        return $this->client();
+        $picqer = $this->client();
+        $this->refresher()->load($picqer);
+
+        return $picqer;
     }
 
     /**
@@ -180,20 +210,21 @@ final class ExactConnection
      */
     public function call(callable $callback): mixed
     {
+        $picqer = null;
+
         try {
             $picqer = $this->client();
             $this->refresher()->load($picqer);
 
             return $callback($picqer);
         } catch (Throwable $exception) {
-            if ($this->errors->isInvalidGrant($exception)) {
-                $this->tokens->markDisconnected($this->config->name, 'invalid_grant: '.$exception->getMessage());
-                ExactDisconnected::dispatch($this->config->name, 'invalid_grant');
+            if ($this->errors->isInvalidGrant($exception) && $picqer instanceof Connection) {
+                $this->markRefusedTokenDisconnected($picqer->getRefreshToken());
             }
 
             $translated = $this->errors->translate($exception, $this->config->name);
 
-            if ($translated instanceof ExactRateLimitedException && $this->division !== null) {
+            if ($translated instanceof ExactRateLimitedException) {
                 ExactRateLimited::dispatch($this->config->name, $this->division, $translated->retryAt, $translated->limit);
             }
 
@@ -202,16 +233,51 @@ final class ExactConnection
     }
 
     /**
-     * Refresh the token pair now, even when it has not expired.
+     * Mark the connection disconnected after Exact refused $refused, unless the stored pair
+     * has changed since: a reconnect or another worker's refresh must not be marked lost.
+     */
+    private function markRefusedTokenDisconnected(mixed $refused): void
+    {
+        $name = $this->config->name;
+
+        $marked = rescue(fn (): bool => CredentialLock::run($name, function () use ($name, $refused): bool {
+            $stored = $this->tokens->get($name);
+
+            if ($stored === null || $stored->isDisconnected() || $stored->refreshToken !== $refused) {
+                return false;
+            }
+
+            $this->tokens->markDisconnected($name, 'invalid_grant: Exact no longer accepts the refresh token.');
+
+            return true;
+        }), false);
+
+        if ($marked === true) {
+            ExactDisconnected::dispatch($name, 'invalid_grant');
+        }
+    }
+
+    /**
+     * Refresh the token pair when the access token has expired, or always with $force.
+     * Without $force, a pair another worker refreshed a moment ago is used as it is.
+     *
+     * @return bool whether this call stored a new token pair
      *
      * @throws ExactException
      */
-    public function refresh(): void
+    public function refresh(bool $force = false): bool
     {
-        $this->call(function (Connection $picqer): void {
-            $this->refresher()->forceNextRefresh();
-            $picqer->setTokenExpires(0);
+        return $this->call(function (Connection $picqer) use ($force): bool {
+            $before = $this->refresher()->refreshes();
+
+            if ($force) {
+                $this->refresher()->forceNextRefresh();
+                $picqer->setTokenExpires(0);
+            }
+
             $picqer->checkOrAcquireAccessToken();
+
+            return $this->refresher()->refreshes() > $before;
         });
     }
 
@@ -240,24 +306,91 @@ final class ExactConnection
             $client->setDivision($this->division);
         }
 
-        $division = $this->division;
-        $client->setClient($this->clients->make(function (ResponseInterface $response) use ($division): void {
-            if ($division !== null) {
-                // Best effort: a cache outage must not turn a successful call into an error.
-                rescue(fn () => $this->rateLimits->record($this->config->name, $division, $response));
-            }
-        }));
+        $client->setClient($this->clients->make(
+            function (ResponseInterface $response, RequestInterface $request): void {
+                $division = $this->requestDivision($request) ?? $this->division;
+
+                if (is_int($division)) {
+                    // Best effort: a cache outage must not turn a successful call into an error.
+                    rescue(fn () => $this->rateLimits->record($this->config->name, $division, $response));
+                }
+            },
+            $this->guard(...),
+            config('exact.sequential_requests', true) === false ? null : $this->config->sequenceKey(),
+        ));
         $this->refresher()->attach($client);
 
-        $stored = $this->tokens->get($this->config->name);
+        // Tokens are loaded by call() and picqer() before every use.
+        return $this->client = $client;
+    }
 
-        if ($stored !== null) {
-            $client->setAccessToken($stored->accessToken);
-            $client->setRefreshToken($stored->refreshToken);
-            $client->setTokenExpires($stored->expiresAt->getTimestamp());
+    /**
+     * The last check before a request leaves, whoever built it: this package, a picqer
+     * model, or code holding the raw picqer connection. Only this connection's Exact
+     * host is called, and only allowed divisions.
+     *
+     * @throws ExactConfigurationException
+     */
+    private function guard(RequestInterface $request): void
+    {
+        $uri = $request->getUri();
+        $base = parse_url($this->config->baseUrl);
+        $scheme = is_array($base) ? ($base['scheme'] ?? '') : '';
+        $host = is_array($base) ? ($base['host'] ?? '') : '';
+        $port = is_array($base) ? ($base['port'] ?? null) : null;
+
+        if (strcasecmp($uri->getScheme(), $scheme) !== 0 || strcasecmp($uri->getHost(), $host) !== 0 || $uri->getPort() !== $port) {
+            throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" only calls {$this->config->baseUrl}.");
         }
 
-        return $this->client = $client;
+        if ($uri->getPath() === '/api/oauth2/token' || self::namesNoDivision($uri->getPath())) {
+            return;
+        }
+
+        $division = $this->requestDivision($request);
+
+        if ($division === null) {
+            if ($this->config->restrictsDivisions()) {
+                throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" restricts divisions and refuses {$uri->getPath()}, which names no division.");
+            }
+
+            return;
+        }
+
+        if (! $this->config->allows($division)) {
+            throw new ExactConfigurationException($this->config->refusal($division));
+        }
+    }
+
+    /**
+     * The division a request is for: in the REST path (beta paths included), or in the
+     * _Division_ parameter of picqer's XML and file addresses.
+     */
+    private function requestDivision(RequestInterface $request): ?int
+    {
+        $uri = $request->getUri();
+
+        if (preg_match('#^/api/v1/(?:beta/)?(\d+)(?:/|$)#', $uri->getPath(), $match) === 1) {
+            return (int) $match[1];
+        }
+
+        parse_str($uri->getQuery(), $query);
+
+        foreach ($query as $key => $value) {
+            if (strcasecmp((string) $key, '_Division_') === 0 && is_string($value) && ctype_digit($value)) {
+                return (int) $value;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * REST endpoints that belong to the user rather than to a division.
+     */
+    private static function namesNoDivision(string $path): bool
+    {
+        return preg_match('#^/api/v1/(?:current/|system/Users(?:$|[(/?]))#', $path) === 1;
     }
 
     private function refresher(): TokenRefresher
@@ -311,7 +444,7 @@ final class ExactConnection
         }
 
         if (! $this->config->allows((int) $segment)) {
-            throw new ExactConfigurationException("Exact division {$segment} is not allowed for connection \"{$this->config->name}\".");
+            throw new ExactConfigurationException($this->config->refusal((int) $segment));
         }
 
         return $url;
@@ -326,6 +459,15 @@ final class ExactConnection
         $this->divisionNumber();
 
         return ltrim($path, '/');
+    }
+
+    /**
+     * picqer keeps the next-page link of an earlier answer when a later answer has none,
+     * such as a 204.
+     */
+    private static function forgetNextLink(Connection $picqer): void
+    {
+        $picqer->nextUrl = null;
     }
 
     /**

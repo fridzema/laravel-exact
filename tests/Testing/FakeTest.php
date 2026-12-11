@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Carbon\CarbonImmutable;
 use Fridzema\Exact\Exceptions\ExactRateLimitedException;
 use Fridzema\Exact\Exceptions\ExactRejectedException;
+use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Testing\ExactResponse;
 use Illuminate\Support\Facades\Http;
@@ -38,10 +39,22 @@ it('pages fake results', function (): void {
 
 it('builds an error response that maps to ExactRejectedException', function (): void {
     Exact::fake();
-    Http::fake(['*' => ExactResponse::error('Verplicht: Artikelgroep', 500)]);
+    Http::fake(['*' => ExactResponse::error('Verplicht: Artikelgroep')]);
 
     expect(fn () => Exact::connection()->post('logistics/Items', ['Code' => 'X']))
         ->toThrow(ExactRejectedException::class, 'Verplicht: Artikelgroep');
+});
+
+it('builds a 500 error response that maps a write to ExactTransportException with the message', function (): void {
+    Exact::fake();
+    Http::fake(['*' => ExactResponse::error('Verplicht: Artikelgroep', 500)]);
+
+    try {
+        Exact::connection()->post('logistics/Items', ['Code' => 'X']);
+        $this->fail('Expected a transport exception.');
+    } catch (ExactTransportException $exception) {
+        expect($exception->exactMessage)->toBe('Verplicht: Artikelgroep');
+    }
 });
 
 it('builds a rate-limited response that maps to ExactRateLimitedException', function (): void {

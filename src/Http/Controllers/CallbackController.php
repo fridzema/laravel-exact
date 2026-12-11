@@ -10,6 +10,7 @@ use Fridzema\Exact\Exceptions\ExactRejectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\OAuth\Authorizer;
 use Fridzema\Exact\OAuth\OAuthState;
+use Fridzema\Exact\Tokens\CredentialLock;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -28,7 +29,9 @@ final class CallbackController
         Authorizer $authorizer,
         TokenRepository $tokens,
     ): Response|RedirectResponse {
-        if (! $states->pull($request->string('state')->toString(), $connection)) {
+        $owner = $request->hasSession() ? OAuthState::sessionOwner($request->session()->getId()) : null;
+
+        if (! $states->pull($request->string('state')->toString(), $connection, $owner)) {
             return self::text('This Exact connection link is unknown or expired. Start the connection again.', 403);
         }
 
@@ -39,7 +42,9 @@ final class CallbackController
         $config = ConnectionConfig::fromConfig($connection);
 
         try {
-            $tokens->store($connection, $authorizer->exchange($config, $request->string('code')->toString()));
+            // Under the credential lock, so a refresh that started from the previous pair
+            // cannot overwrite or disconnect this new one.
+            CredentialLock::run($connection, static fn () => $tokens->store($connection, $authorizer->exchange($config, $request->string('code')->toString())));
         } catch (ExactRejectedException|ExactTransportException $exception) {
             return self::text($exception->getMessage(), 502);
         }

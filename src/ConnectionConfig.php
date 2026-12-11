@@ -22,13 +22,23 @@ final readonly class ConnectionConfig
         public string $redirectUri,
         public ?int $division,
         public array $allowedDivisions,
+        public bool $requireAllowedDivisions = false,
     ) {}
+
+    /**
+     * Whether exact.connections has an entry with this name. The name is a key, never a
+     * dotted path into the configuration.
+     */
+    public static function exists(string $name): bool
+    {
+        return self::raw($name) !== null;
+    }
 
     public static function fromConfig(string $name): self
     {
-        $config = config("exact.connections.{$name}");
+        $config = self::raw($name);
 
-        if (! is_array($config)) {
+        if ($config === null) {
             throw new ExactConfigurationException("Exact connection \"{$name}\" is not configured.");
         }
 
@@ -41,8 +51,6 @@ final readonly class ConnectionConfig
         }
 
         $baseUrl = self::string($config['base_url'] ?? null);
-        $division = self::string($config['division'] ?? null);
-        $allowed = is_array($config['allowed_divisions'] ?? null) ? $config['allowed_divisions'] : [];
 
         return new self(
             name: $name,
@@ -50,14 +58,118 @@ final readonly class ConnectionConfig
             clientId: $clientId,
             clientSecret: $clientSecret,
             redirectUri: $redirectUri,
-            division: $division === '' ? null : (int) $division,
-            allowedDivisions: array_values(array_map(static fn (mixed $value): int => (int) self::string($value), $allowed)),
+            division: self::division($name, $config['division'] ?? null),
+            allowedDivisions: self::allowedDivisions($name, $config['allowed_divisions'] ?? null),
+            requireAllowedDivisions: self::flag($name, 'require_allowed_divisions', $config['require_allowed_divisions'] ?? null),
         );
     }
 
+    /**
+     * An empty allowed_divisions allows every division, unless require_allowed_divisions
+     * is on: then it allows none.
+     */
     public function allows(int $division): bool
     {
-        return $this->allowedDivisions === [] || in_array($division, $this->allowedDivisions, true);
+        if ($this->allowedDivisions === []) {
+            return ! $this->requireAllowedDivisions;
+        }
+
+        return in_array($division, $this->allowedDivisions, true);
+    }
+
+    /**
+     * Whether some divisions are refused.
+     */
+    public function restrictsDivisions(): bool
+    {
+        return $this->allowedDivisions !== [] || $this->requireAllowedDivisions;
+    }
+
+    /**
+     * The key that makes requests of one Exact app registration run one at a time: Exact
+     * forbids parallel calls, and its limits are per app and company.
+     */
+    public function sequenceKey(): string
+    {
+        return hash('sha256', strtolower($this->baseUrl).'|'.$this->clientId);
+    }
+
+    /**
+     * Why a division is refused, for the exception message.
+     */
+    public function refusal(int $division): string
+    {
+        $message = "Exact division {$division} is not allowed for connection \"{$this->name}\".";
+
+        if ($this->allowedDivisions === [] && $this->requireAllowedDivisions) {
+            $message .= ' require_allowed_divisions is on and allowed_divisions is empty.';
+        }
+
+        return $message;
+    }
+
+    /**
+     * @return array<mixed>|null
+     */
+    private static function raw(string $name): ?array
+    {
+        $connections = config('exact.connections');
+        $config = is_array($connections) ? ($connections[$name] ?? null) : null;
+
+        return is_array($config) ? $config : null;
+    }
+
+    private static function division(string $name, mixed $value): ?int
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        return self::divisionNumber($name, $value);
+    }
+
+    /**
+     * @return list<int>
+     */
+    private static function allowedDivisions(string $name, mixed $value): array
+    {
+        if ($value === null) {
+            return [];
+        }
+
+        if (! is_array($value)) {
+            throw new ExactConfigurationException("Exact connection \"{$name}\": allowed_divisions must be a list of division numbers.");
+        }
+
+        return array_values(array_map(static fn (mixed $division): int => self::divisionNumber($name, $division), $value));
+    }
+
+    private static function divisionNumber(string $name, mixed $value): int
+    {
+        $number = is_int($value) ? $value : (is_string($value) && ctype_digit(trim($value)) ? (int) trim($value) : 0);
+
+        if ($number < 1) {
+            $shown = is_scalar($value) ? (string) $value : get_debug_type($value);
+
+            throw new ExactConfigurationException("Exact connection \"{$name}\": \"{$shown}\" is not a division number.");
+        }
+
+        return $number;
+    }
+
+    private static function flag(string $name, string $key, mixed $value): bool
+    {
+        if ($value === null) {
+            return false;
+        }
+
+        $flag = filter_var($value, FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE);
+
+        if (! is_bool($flag)) {
+            throw new ExactConfigurationException("Exact connection \"{$name}\": {$key} must be true or false.");
+        }
+
+        return $flag;
     }
 
     private static function string(mixed $value): string

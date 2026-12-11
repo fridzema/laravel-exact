@@ -22,9 +22,13 @@ final class DivisionsCommand extends Command
             $rows = [];
 
             $connection = $manager->connection($name);
+            $config = $connection->config();
 
-            if ($connection->config()->division === null) {
-                // Without a configured division, list from the user's current one.
+            // The list needs a division in its URL: the configured one, else the first
+            // allowed one, else the user's current division in Exact.
+            if ($config->division === null && $config->allowedDivisions !== []) {
+                $connection = $connection->division($config->allowedDivisions[0]);
+            } elseif ($config->division === null) {
                 $me = $connection->get('current/Me', ['$select' => 'CurrentDivision']);
                 $current = is_array($me[0] ?? null) ? ($me[0]['CurrentDivision'] ?? null) : null;
                 $connection = $connection->division(is_numeric($current) ? (int) $current : 0);

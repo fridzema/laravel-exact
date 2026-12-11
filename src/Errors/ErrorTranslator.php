@@ -41,23 +41,25 @@ final class ErrorTranslator
             );
         }
 
+        // Messages name no URL and quote no answer: those can hold filters, invoice data
+        // or tokens. The previous exception keeps the details for logs.
         if (self::find($exception, ConnectException::class) !== null || self::find($exception, ConnectionException::class) !== null) {
-            return new ExactTransportException('Exact could not be reached: '.$exception->getMessage(), 0, $exception);
+            return new ExactTransportException('Exact could not be reached.', 0, $exception);
         }
 
         $badResponse = self::find($exception, BadResponseException::class);
 
         if ($badResponse instanceof BadResponseException) {
-            return $this->fromResponse($badResponse->getResponse(), $exception, $connection);
+            return $this->fromResponse($badResponse->getResponse(), $badResponse->getRequest()->getMethod(), $exception, $connection);
         }
 
         if (self::find($exception, TransferException::class) !== null) {
-            return new ExactTransportException('Exact could not be reached: '.$exception->getMessage(), 0, $exception);
+            return new ExactTransportException('Exact could not be reached.', 0, $exception);
         }
 
         if ($exception instanceof ApiException) {
             // picqer could not read Exact's answer: whether the call took effect is unknown.
-            return new ExactTransportException('Exact returned an answer that could not be read: '.$exception->getMessage(), 0, $exception);
+            return new ExactTransportException('Exact returned an answer that could not be read.', 0, $exception);
         }
 
         return $exception;
@@ -81,7 +83,7 @@ final class ErrorTranslator
             && str_contains(self::body($badResponse->getResponse()), 'invalid_grant');
     }
 
-    private function fromResponse(ResponseInterface $response, Throwable $exception, string $connection): ExactException
+    private function fromResponse(ResponseInterface $response, string $method, Throwable $exception, string $connection): ExactException
     {
         $status = $response->getStatusCode();
         $message = self::exactMessage($response);
@@ -94,17 +96,29 @@ final class ErrorTranslator
             return $this->rateLimited($response, $exception);
         }
 
+        // A 5xx does not prove a write was refused, even with a message: Exact may have
+        // stored it. Only a read is safe to call rejected.
+        if ($status >= 500 && ($message === null || ! in_array(strtoupper($method), ['GET', 'HEAD', 'OPTIONS'], true))) {
+            return new ExactTransportException(
+                $message === null ? "Exact failed with HTTP {$status}." : "Exact failed with HTTP {$status}: {$message}",
+                $status,
+                $exception,
+                $message ?? '',
+            );
+        }
+
         if ($message !== null) {
             return new ExactRejectedException("Exact rejected the request (HTTP {$status}): {$message}", $status, $message, $exception);
         }
 
-        if ($status < 500) {
-            $body = mb_substr(trim(strip_tags(self::body($response))), 0, 500);
+        $excerpt = self::excerpt(self::body($response));
 
-            return new ExactRejectedException("Exact rejected the request (HTTP {$status}).", $status, $body, $exception);
-        }
-
-        return new ExactTransportException("Exact failed with HTTP {$status}; the outcome is unknown.", $status, $exception);
+        return new ExactRejectedException(
+            $excerpt === '' ? "Exact rejected the request (HTTP {$status})." : "Exact rejected the request (HTTP {$status}): {$excerpt}",
+            $status,
+            '',
+            $exception,
+        );
     }
 
     private function rateLimited(ResponseInterface $response, Throwable $exception): ExactRateLimitedException
@@ -131,6 +145,18 @@ final class ErrorTranslator
             : null;
 
         return is_string($message) && trim($message) !== '' ? trim($message) : null;
+    }
+
+    /**
+     * A short plain-text excerpt of an answer that is not Exact's JSON, such as the HTML
+     * page of a gateway, for the exception message.
+     */
+    private static function excerpt(string $body): string
+    {
+        $text = (string) preg_replace(['#<(script|style)\b[^>]*>.*?</\1\s*>#is', '#<[^>]*>#'], ' ', $body);
+        $text = trim((string) preg_replace('/\s+/u', ' ', html_entity_decode($text, ENT_QUOTES | ENT_HTML5)));
+
+        return mb_strlen($text) > 200 ? rtrim(mb_substr($text, 0, 200)).'…' : $text;
     }
 
     private static function body(ResponseInterface $response): string

@@ -24,12 +24,17 @@ beforeEach(function (): void {
  * @param  array<string, mixed>|string  $body
  * @param  array<string, string>  $headers
  */
-function failWith(int $status, array|string $body = '', array $headers = []): Throwable
+function failWith(int $status, array|string $body = '', array $headers = [], string $method = 'GET'): Throwable
 {
     Http::fake(['*' => Http::response($body, $status, $headers)]);
 
     try {
-        Exact::connection()->call(fn (Connection $picqer): mixed => $picqer->get('crm/Accounts'));
+        Exact::connection()->call(fn (Connection $picqer): mixed => match ($method) {
+            'POST' => $picqer->post('crm/Accounts', '{}'),
+            'PUT' => $picqer->put("crm/Accounts(guid'a')", '{}'),
+            'DELETE' => $picqer->delete("crm/Accounts(guid'a')"),
+            default => $picqer->get('crm/Accounts'),
+        });
     } catch (Throwable $exception) {
         return $exception;
     }
@@ -54,7 +59,7 @@ it('turns a 400 with a message into Rejected', function (): void {
         ->and($exception->getPrevious())->toBeInstanceOf(ApiException::class);
 });
 
-it('turns a 500 with a message into Rejected', function (): void {
+it('turns a 500 with a message on a read into Rejected', function (): void {
     $exception = failWith(500, exactError('Verplicht: Artikelgroep'));
 
     expect($exception)->toBeInstanceOf(ExactRejectedException::class)
@@ -62,22 +67,77 @@ it('turns a 500 with a message into Rejected', function (): void {
         ->and($exception->exactMessage)->toBe('Verplicht: Artikelgroep');
 });
 
+it('turns a 5xx with a message on a write into Transport that keeps the message', function (string $method): void {
+    $exception = failWith(500, exactError('Verplicht: Artikelgroep'), method: $method);
+
+    expect($exception)->toBeInstanceOf(ExactTransportException::class)
+        ->and($exception->getMessage())->toBe('Exact failed with HTTP 500: Verplicht: Artikelgroep')
+        ->and($exception->exactMessage)->toBe('Verplicht: Artikelgroep')
+        ->and($exception->getCode())->toBe(500);
+})->with(['POST', 'PUT', 'DELETE']);
+
+it('turns a 4xx with a message on a write into Rejected', function (): void {
+    $exception = failWith(400, exactError('Ongeldige waarde'), method: 'POST');
+
+    expect($exception)->toBeInstanceOf(ExactRejectedException::class)
+        ->and($exception->exactMessage)->toBe('Ongeldige waarde');
+});
+
 it('turns a 404 without a message into Rejected', function (): void {
     $exception = failWith(404);
 
     expect($exception)->toBeInstanceOf(ExactRejectedException::class)
-        ->and($exception->status)->toBe(404);
+        ->and($exception->status)->toBe(404)
+        ->and($exception->exactMessage)->toBe('')
+        ->and($exception->getMessage())->toBe('Exact rejected the request (HTTP 404).');
 });
 
-it('turns a 500 without a message into Transport', function (): void {
-    expect(failWith(500, '<html>Server error</html>'))->toBeInstanceOf(ExactTransportException::class);
+it('keeps a gateway page out of exactMessage and puts a plain excerpt in the message', function (): void {
+    $page = '<html><head><style>body { color: red; }</style><script>var x = 1;</script></head>'
+        .'<body><h1>403   Forbidden</h1><p>Request blocked by the firewall.</p></body></html>';
+
+    $exception = failWith(403, $page);
+
+    expect($exception)->toBeInstanceOf(ExactRejectedException::class)
+        ->and($exception->exactMessage)->toBe('')
+        ->and($exception->getMessage())->toBe('Exact rejected the request (HTTP 403): 403 Forbidden Request blocked by the firewall.');
 });
 
-it('turns a connection failure into Transport', function (): void {
+it('caps the excerpt of a long answer', function (): void {
+    $exception = failWith(400, str_repeat('word ', 100));
+
+    expect(mb_strlen($exception->getMessage()))->toBeLessThan(260)
+        ->and($exception->getMessage())->toEndWith('…');
+});
+
+it('turns a 500 without a message into Transport with a neutral message', function (): void {
+    $exception = failWith(500, '<html>Server error</html>');
+
+    expect($exception)->toBeInstanceOf(ExactTransportException::class)
+        ->and($exception->getMessage())->toBe('Exact failed with HTTP 500.')
+        ->and($exception->exactMessage)->toBe('');
+});
+
+it('turns a connection failure into Transport without naming the URL', function (): void {
     Http::fake(['*' => Http::failedConnection('timed out')]);
 
-    expect(fn () => Exact::connection()->call(fn (Connection $picqer): mixed => $picqer->get('crm/Accounts')))
-        ->toThrow(ExactTransportException::class);
+    try {
+        Exact::connection()->get('crm/Accounts', ['$filter' => "Name eq 'Secret Customer'"]);
+        $this->fail('Expected a transport exception.');
+    } catch (ExactTransportException $exception) {
+        expect($exception->getMessage())->toBe('Exact could not be reached.');
+    }
+});
+
+it('turns an unreadable answer into Transport without quoting it', function (): void {
+    Http::fake(['*' => Http::response('not json: Secret Customer', 200)]);
+
+    try {
+        Exact::connection()->get('crm/Accounts');
+        $this->fail('Expected a transport exception.');
+    } catch (ExactTransportException $exception) {
+        expect($exception->getMessage())->toBe('Exact returned an answer that could not be read.');
+    }
 });
 
 it('turns a 401 into NotConnected', function (): void {
@@ -101,6 +161,16 @@ it('turns a minute 429 without daily headers into a minutely RateLimited', funct
     Event::assertDispatched(ExactRateLimited::class, fn (ExactRateLimited $event): bool => $event->connection === 'default'
         && $event->division === 1
         && $event->limit === 'minutely');
+});
+
+it('fires ExactRateLimited for a call without a division', function (): void {
+    Event::fake([ExactRateLimited::class]);
+    config()->set('exact.connections.default.division', null);
+    Http::fake(['*' => Http::response('', 429)]);
+
+    expect(fn () => Exact::connection()->get('current/Me'))->toThrow(ExactRateLimitedException::class);
+
+    Event::assertDispatched(ExactRateLimited::class, fn (ExactRateLimited $event): bool => $event->division === null);
 });
 
 it('turns a 429 with the daily limit used up into a daily RateLimited', function (): void {

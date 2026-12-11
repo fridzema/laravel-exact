@@ -10,6 +10,7 @@ use Fridzema\Exact\Exceptions\ExactRejectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 
 /**
@@ -30,13 +31,14 @@ final class Authorizer
 
     /**
      * @throws ExactRejectedException when Exact refuses the code
-     * @throws ExactTransportException when Exact cannot be reached
+     * @throws ExactTransportException when Exact cannot be reached, fails or answers without a token pair
      */
     public function exchange(ConnectionConfig $config, string $code): StoredTokens
     {
         try {
             $response = Http::asForm()
                 ->acceptJson()
+                ->withoutRedirecting()
                 ->timeout(self::timeout())
                 ->post($config->baseUrl.'/api/oauth2/token', [
                     'grant_type' => 'authorization_code',
@@ -46,17 +48,35 @@ final class Authorizer
                     'client_secret' => $config->clientSecret,
                 ]);
         } catch (ConnectionException $exception) {
-            throw new ExactTransportException('Exact could not be reached: '.$exception->getMessage(), 0, $exception);
+            throw new ExactTransportException('Exact could not be reached.', 0, $exception);
         }
 
+        $status = $response->status();
         $accessToken = $response->json('access_token');
         $refreshToken = $response->json('refresh_token');
 
-        if ($response->failed() || ! is_string($accessToken) || ! is_string($refreshToken)) {
-            $description = $response->json('error_description') ?? $response->json('error') ?? $response->body();
-            $description = is_string($description) ? $description : 'no tokens returned';
+        if ($response->failed()) {
+            $error = self::oauthError($response);
 
-            throw new ExactRejectedException("Exact did not connect: {$description}", $response->status(), $description);
+            if ($response->serverError()) {
+                throw new ExactTransportException(
+                    $error === null ? "Exact failed with HTTP {$status}." : "Exact failed with HTTP {$status}: {$error}",
+                    $status,
+                    null,
+                    $error ?? '',
+                );
+            }
+
+            throw new ExactRejectedException(
+                $error === null ? "Exact did not connect (HTTP {$status})." : "Exact did not connect (HTTP {$status}): {$error}",
+                $status,
+                $error ?? '',
+            );
+        }
+
+        if (! is_string($accessToken) || ! is_string($refreshToken)) {
+            // Never quote this answer: it may hold half a token pair.
+            throw new ExactTransportException('Exact answered without a token pair.', $status);
         }
 
         $expiresIn = $response->json('expires_in');
@@ -66,6 +86,22 @@ final class Authorizer
             refreshToken: $refreshToken,
             expiresAt: CarbonImmutable::now()->addSeconds(is_numeric($expiresIn) ? (int) $expiresIn : 600),
         );
+    }
+
+    /**
+     * Exact's own OAuth error, never the raw answer.
+     */
+    private static function oauthError(Response $response): ?string
+    {
+        foreach (['error_description', 'error'] as $key) {
+            $value = $response->json($key);
+
+            if (is_string($value) && trim($value) !== '') {
+                return trim($value);
+            }
+        }
+
+        return null;
     }
 
     public static function timeout(): int

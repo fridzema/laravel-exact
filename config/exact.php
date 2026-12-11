@@ -18,6 +18,8 @@ return [
      * - division: the division used when you do not call ->division().
      * - allowed_divisions: when not empty, any other division is refused before a request
      *   is sent. Use it to keep a test environment away from a production administration.
+     * - require_allowed_divisions: when true, an empty allowed_divisions refuses every
+     *   division instead of allowing all of them.
      */
     'connections' => [
         'default' => [
@@ -30,6 +32,7 @@ return [
                 array_map('trim', explode(',', (string) env('EXACT_ALLOWED_DIVISIONS', ''))),
                 static fn (string $division): bool => $division !== '',
             )),
+            'require_allowed_divisions' => env('EXACT_REQUIRE_ALLOWED_DIVISIONS', false),
         ],
     ],
 
@@ -40,8 +43,10 @@ return [
     'token_repository' => EloquentTokenRepository::class,
 
     /*
-     * The cache store that holds the token refresh lock and the rate-limit counters. It must
-     * support atomic locks (redis, database, file, array...). Null uses the default store.
+     * The cache store that holds the OAuth states, the token refresh lock and the rate-limit
+     * counters. Every web and queue process must share it: redis, database or memcached.
+     * A file store only works on a single server; the array store only in tests. Null uses
+     * the default store.
      */
     'lock_store' => env('EXACT_LOCK_STORE'),
 
@@ -49,6 +54,15 @@ return [
      * Seconds before a request to Exact times out.
      */
     'timeout' => 30,
+
+    /*
+     * Exact forbids parallel calls. With this on, the requests of one Exact app run one at
+     * a time across every web and queue process, using a lock in the lock_store. A request
+     * waits up to request_wait seconds for its turn before it fails without being sent.
+     */
+    'sequential_requests' => env('EXACT_SEQUENTIAL_REQUESTS', true),
+
+    'request_wait' => 60,
 
     'routes' => [
         'prefix' => 'exact',

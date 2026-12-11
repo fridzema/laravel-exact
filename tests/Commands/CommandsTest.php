@@ -46,17 +46,46 @@ it('shows the last error of a disconnected connection', function (): void {
         ->assertFailed();
 });
 
-it('forces a refresh', function (): void {
-    connectDefault(600);
+function fakeNextTokens(): void
+{
     Http::fake(['https://start.exactonline.nl/api/oauth2/token' => Http::response([
         'access_token' => 'next-access', 'refresh_token' => 'next-refresh', 'expires_in' => '600',
     ])]);
+}
+
+it('does not refresh a pair that is still valid', function (): void {
+    connectDefault(600);
+    fakeNextTokens();
+
+    $this->artisan('exact:refresh')
+        ->expectsOutputToContain('still valid; nothing to refresh')
+        ->assertSuccessful();
+
+    Http::assertNothingSent();
+    expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('refresh');
+});
+
+it('refreshes an expired pair', function (): void {
+    connectDefault(5);
+    fakeNextTokens();
 
     $this->artisan('exact:refresh')
         ->expectsOutputToContain('Refreshed')
         ->assertSuccessful();
 
+    Http::assertSentCount(1);
     Http::assertSent(fn (Request $request): bool => $request['grant_type'] === 'refresh_token' && $request['refresh_token'] === 'refresh');
+    expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('next-refresh');
+});
+
+it('refreshes a valid pair with --force', function (): void {
+    connectDefault(600);
+    fakeNextTokens();
+
+    $this->artisan('exact:refresh', ['--force' => true])
+        ->expectsOutputToContain('Refreshed')
+        ->assertSuccessful();
+
     expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('next-refresh');
 });
 
@@ -78,6 +107,33 @@ it('lists divisions', function (): void {
     $this->artisan('exact:divisions')
         ->expectsTable(['Code', 'Description'], [[1, 'Main'], [7, 'Test']])
         ->assertSuccessful();
+});
+
+it('lists divisions from the first allowed division when none is configured', function (): void {
+    connectDefault();
+    config()->set('exact.connections.default.division', null);
+    config()->set('exact.connections.default.allowed_divisions', [5]);
+    Http::fake(['https://start.exactonline.nl/api/v1/5/system/Divisions*' => Http::response(['d' => ['results' => [
+        ['Code' => 5, 'Description' => 'Allowed'],
+    ]]])]);
+
+    $this->artisan('exact:divisions')
+        ->expectsTable(['Code', 'Description'], [[5, 'Allowed']])
+        ->assertSuccessful();
+
+    Http::assertSentCount(1);
+});
+
+it('refuses to list divisions when require_allowed_divisions leaves none', function (): void {
+    connectDefault();
+    config()->set('exact.connections.default.require_allowed_divisions', true);
+    Http::fake();
+
+    $this->artisan('exact:divisions')
+        ->expectsOutputToContain('require_allowed_divisions is on and allowed_divisions is empty')
+        ->assertFailed();
+
+    Http::assertNothingSent();
 });
 
 it('disconnects after confirmation', function (): void {
