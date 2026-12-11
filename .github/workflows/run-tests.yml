@@ -89,7 +89,7 @@ jobs:
           composer create-project laravel/laravel app --prefer-dist --no-interaction
           cd app
           composer config repositories.local '{"type": "path", "url": "../package", "options": {"symlink": false}}'
-          composer require "fridzema/laravel-exact:*@dev" --no-interaction
+          composer require "fridzema/laravel-exact:*@dev" -W --no-interaction
           php artisan vendor:publish --tag=exact-config --no-interaction
           php artisan vendor:publish --tag=exact-migrations --no-interaction
           php artisan migrate --no-interaction --force

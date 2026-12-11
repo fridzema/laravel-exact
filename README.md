@@ -27,11 +27,13 @@ Connect a Laravel app to [Exact Online](https://www.exact.com/) with safe OAuth,
 ## Install
 
 ```bash
-composer require fridzema/laravel-exact:^0.1@alpha
+composer require fridzema/laravel-exact:^0.1@alpha -W
 php artisan vendor:publish --tag=exact-config
 php artisan vendor:publish --tag=exact-migrations
 php artisan migrate
 ```
+
+`-W` lets Composer move Guzzle back to 7.x: `picqer/exact-php-client` does not support Guzzle 8 yet, which new Laravel apps install by default.
 
 ## Register an Exact app
 
