@@ -67,3 +67,10 @@ it('gives each scope its own picqer connection', function (): void {
 
     expect(app(ExactManager::class)->connection()->picqer())->not->toBe($first);
 });
+
+it('gives each scope its own connection through the facade', function (): void {
+    $first = Exact::connection();
+    app()->forgetScopedInstances();
+
+    expect(Exact::connection())->not->toBe($first);
+});

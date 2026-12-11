@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Fridzema\Exact;
 
+use Fridzema\Exact\Errors\ErrorTranslator;
 use Fridzema\Exact\Http\PicqerClientFactory;
+use Fridzema\Exact\Tokens\TokenRepository;
 
 /**
  * Hands out Exact connections by name. Bound as a scoped instance, so every request
@@ -15,7 +17,11 @@ final class ExactManager
     /** @var array<string, ExactConnection> */
     private array $connections = [];
 
-    public function __construct(private readonly PicqerClientFactory $clients) {}
+    public function __construct(
+        private readonly PicqerClientFactory $clients,
+        private readonly TokenRepository $tokens,
+        private readonly ErrorTranslator $errors,
+    ) {}
 
     public function connection(?string $name = null): ExactConnection
     {
@@ -23,7 +29,7 @@ final class ExactManager
 
         if (! isset($this->connections[$name])) {
             $config = ConnectionConfig::fromConfig($name);
-            $this->connections[$name] = new ExactConnection($config, $config->division, $this->clients);
+            $this->connections[$name] = new ExactConnection($config, $config->division, $this->clients, $this->tokens, $this->errors);
         }
 
         return $this->connections[$name];
