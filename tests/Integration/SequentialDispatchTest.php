@@ -36,4 +36,4 @@ it('lets three workers reach Exact at once without coordination and one at a tim
     expect($coordinated)->toHaveCount(3)
         ->and(IntegrationHelpers::maxConcurrent($coordinated))->toBe(1)
         ->and($this->tokenRequests())->toBe([]);
-})->group('integration');
+});

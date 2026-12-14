@@ -37,7 +37,7 @@ it('creates the table with the published migration on the connection exact.datab
     $this->storePair('access', 'refresh', 600);
 
     expect($this->storedPair()?->refreshToken)->toBe('refresh');
-})->group('integration');
+});
 
 it('runs its sessions in UTC and keeps token instants in a session of any zone', function (): void {
     $this->share(['exact.database_connection' => 'exact_tokens']);
@@ -58,7 +58,7 @@ it('runs its sessions in UTC and keeps token instants in a session of any zone',
     expect(DB::connection('exact_tokens')->table('exact_connections')->where('name', 'default')->value('expires_at'))->toBe('2026-10-25 00:55:00')
         ->and(app(TokenRepository::class)->get('default')?->expiresAt->getTimestamp())->toBe($expires->getTimestamp())
         ->and($this->storedPair()?->expiresAt->getTimestamp())->toBe($expires->getTimestamp());
-})->group('integration');
+});
 
 it('lets one of two concurrent conditional replacements of the same pair win', function (): void {
     $this->migrateTokenTable();
@@ -90,4 +90,4 @@ it('lets one of two concurrent conditional replacements of the same pair win', f
     expect($first)->toBeTrue()
         ->and(trim($second->getOutput()))->toBe('refused')
         ->and($this->storedPair()?->refreshToken)->toBe('first-refresh');
-})->group('integration');
+});

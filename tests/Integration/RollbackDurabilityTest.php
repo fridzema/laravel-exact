@@ -26,7 +26,7 @@ it('keeps a pair refreshed on its own token connection when the caller rolls bac
         ->and(Crypt::decryptString((string) $stored))->toBe('refreshed-refresh-1')
         ->and($this->storedPair()?->refreshToken)->toBe('refreshed-refresh-1')
         ->and($this->keptPairs())->toBe([]);
-})->group('integration');
+});
 
 it('refuses a database cache that a rollback would take the pair or the lock from', function (string $data, string $locks, string $rolledBack, string $reason): void {
     $this->migrateTokenTable();
@@ -51,7 +51,7 @@ it('refuses a database cache that a rollback would take the pair or the lock fro
 })->with([
     'pair kept in the transaction of the token writes' => ['pgsql', 'cache_locks', 'pgsql', 'would keep a refreshed pair inside a transaction'],
     'locks taken inside a transaction' => ['cache_data', 'cache_locks', 'cache_locks', 'transactional lock'],
-])->group('integration');
+]);
 
 it('refreshes inside a transaction with a database cache when the tokens have their own connection', function (): void {
     $this->share(['exact.database_connection' => 'exact_tokens']);
@@ -67,7 +67,7 @@ it('refreshes inside a transaction with a database cache when the tokens have th
 
     expect($this->tokenRequests())->toHaveCount(1)
         ->and(array_column($this->requests('/crm/Accounts'), 'bearer'))->toBe(array_fill(0, 2, hash('sha256', 'refreshed-access-1')));
-})->group('integration');
+});
 
 it('recovers the chain of pairs two rolled-back refreshes left behind', function (): void {
     // The tokens are written on the default connection, inside the caller's transactions;
@@ -98,4 +98,4 @@ it('recovers the chain of pairs two rolled-back refreshes left behind', function
         ->and($stored?->refreshToken)->toBe('newer-refresh')
         ->and($stored?->isDisconnected())->toBeFalse()
         ->and($this->keptPairs())->toBe([]);
-})->group('integration');
+});

@@ -30,7 +30,7 @@ it('refreshes once when three workers find the same expiring pair', function ():
         ->and(array_filter($outputs, static fn (string $output): bool => str_contains($output, 'Refreshed the tokens')))->toHaveCount(1)
         ->and(array_filter($outputs, static fn (string $output): bool => str_contains($output, 'still valid')))->toHaveCount(2)
         ->and($this->keptPairs())->toBe([]);
-})->group('integration');
+});
 
 it('leaves no connection when exact:disconnect meets a slow refresh in another process', function (): void {
     $this->migrateTokenTable();
@@ -62,7 +62,7 @@ it('leaves no connection when exact:disconnect meets a slow refresh in another p
         ->and(ExactConnectionRecord::query()->where('name', 'default')->exists())->toBeFalse()
         ->and($this->tokenRequests('refresh_token'))->toHaveCount(1)
         ->and($this->keptPairs())->toBe([]);
-})->group('integration');
+});
 
 it('sends no invoice when its refresh loses the lease to a second worker', function (string $winner): void {
     $this->migrateTokenTable();
@@ -115,4 +115,4 @@ it('sends no invoice when its refresh loses the lease to a second worker', funct
             ->and($after?->accessToken)->toBe('connected-access-1')
             ->and($after?->isDisconnected())->toBeFalse();
     }
-})->with(['reconnect', 'disconnect'])->group('integration');
+})->with(['reconnect', 'disconnect']);
