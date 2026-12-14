@@ -353,6 +353,8 @@ final class ExactConnection
             $before = $refresher->refreshes();
 
             if ($force) {
+                // Makes picqer enter its refresh path, where the refresher decides whether
+                // the stored pair may be replaced yet.
                 $refresher->forceNextRefresh();
                 $picqer->setTokenExpires(0);
             }

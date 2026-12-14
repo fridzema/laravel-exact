@@ -54,6 +54,8 @@ it('holds the refresh lock for longer than a token request may take', function (
 
 it('translates a transfer error without a response during refresh', function (): void {
     Http::fake(fn (Request $request) => throw new RequestException('Connection reset', $request->toPsrRequest()));
+    // Old enough for Exact to accept a forced refresh.
+    $this->travel(571)->seconds();
 
     expect(fn () => Exact::connection()->refresh(force: true))->toThrow(ExactTransportException::class);
 });

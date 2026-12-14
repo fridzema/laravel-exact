@@ -78,15 +78,29 @@ it('refreshes an expired pair', function (): void {
     expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('next-refresh');
 });
 
-it('refreshes a valid pair with --force', function (): void {
+it('refreshes a valid pair with --force once it is old enough', function (): void {
     connectDefault(600);
     fakeNextTokens();
+    $this->travel(571)->seconds();
 
     $this->artisan('exact:refresh', ['--force' => true])
         ->expectsOutputToContain('Refreshed')
         ->assertSuccessful();
 
     expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('next-refresh');
+});
+
+it('explains the 570-second restriction when --force comes too early', function (): void {
+    connectDefault(600);
+    fakeNextTokens();
+
+    $this->artisan('exact:refresh', ['--force' => true])
+        ->expectsOutputToContain('570 seconds')
+        ->doesntExpectOutputToContain('still valid')
+        ->assertSuccessful();
+
+    Http::assertNothingSent();
+    expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('refresh');
 });
 
 it('fails the refresh when not connected', function (): void {

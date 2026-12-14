@@ -25,6 +25,12 @@ use Throwable;
  */
 final class TokenRefresher
 {
+    /** Exact refuses, and may punish, a token request for a pair younger than this. */
+    public const MIN_SECONDS_BETWEEN_PAIRS = 570;
+
+    /** The only token lifetime whose issuance can be derived from the expiry. */
+    private const SUPPORTED_LIFETIME = 600;
+
     private ?Lock $lock = null;
 
     private bool $forceNextRefresh = false;
@@ -126,12 +132,32 @@ final class TokenRefresher
 
         // The pair picqer refreshes is the only pair the refresh may replace: picqer gets it
         // from this read, and the refresh keeps it as the pair to replace.
-        $this->replacing = $this->load($picqer)->refreshToken;
+        $stored = $this->load($picqer);
+        $this->replacing = $stored->refreshToken;
 
         if ($this->forceNextRefresh) {
             $this->forceNextRefresh = false;
-            $picqer->setTokenExpires(0);
+
+            // A suppressed force leaves the stored expiry on picqer, which then decides
+            // by itself whether the pair has expired.
+            if ($this->mayRefreshEarly($stored)) {
+                $picqer->setTokenExpires(0);
+            }
         }
+    }
+
+    /**
+     * Exact wants 570 seconds between two token pairs. The supported lifetime is 600
+     * seconds, so the pair was issued at its expiry minus 600 and may be replaced from
+     * 30 seconds before that expiry on, never earlier. An expiry further away means a
+     * lifetime that is not known; the audit dates of the stored row say nothing about
+     * issuance, so such a pair is not replaced early.
+     */
+    private function mayRefreshEarly(StoredTokens $stored): bool
+    {
+        $secondsLeft = $stored->expiresAt->getTimestamp() - CarbonImmutable::now()->getTimestamp();
+
+        return $secondsLeft < self::SUPPORTED_LIFETIME - self::MIN_SECONDS_BETWEEN_PAIRS;
     }
 
     public function persist(Connection $picqer): void

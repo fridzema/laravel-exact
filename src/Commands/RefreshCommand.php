@@ -33,9 +33,13 @@ final class RefreshCommand extends Command
             return self::FAILURE;
         }
 
-        $this->info($refreshed
-            ? "Refreshed the tokens of Exact connection \"{$name}\"."
-            : "The tokens of Exact connection \"{$name}\" are still valid; nothing to refresh.");
+        if ($refreshed) {
+            $this->info("Refreshed the tokens of Exact connection \"{$name}\".");
+        } elseif ($this->option('force') === true) {
+            $this->info("No refresh was sent for Exact connection \"{$name}\": Exact only issues a new token pair 570 seconds after the previous one, and an earlier request may be refused. Try again later.");
+        } else {
+            $this->info("The tokens of Exact connection \"{$name}\" are still valid; nothing to refresh.");
+        }
 
         return self::SUCCESS;
     }
