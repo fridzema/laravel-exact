@@ -115,7 +115,7 @@ final readonly class Endpoint
 
             $value = rawurldecode($parts[1] ?? '');
 
-            if (preg_match('/^\d{1,9}$/', $value) !== 1) {
+            if (preg_match('/^\d{1,9}\z/', $value) !== 1) {
                 throw self::conflict();
             }
 

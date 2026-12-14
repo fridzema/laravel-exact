@@ -151,7 +151,7 @@ final class PicqerClientFactory
     private static function requireSuccess(ResponseInterface $response, RequestInterface $request): void
     {
         $status = $response->getStatusCode();
-        $isToken = Endpoint::parse($request->getUri())->kind === EndpointKind::Token;
+        $isToken = Endpoint::tryParse($request->getUri())?->kind === EndpointKind::Token;
 
         if ($status >= 200 && $status < 300) {
             if ($isToken && ! self::isTokenPair($response)) {

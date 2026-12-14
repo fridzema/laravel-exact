@@ -65,6 +65,7 @@ it('refuses an address that could name another destination', function (string $a
     'two divisions, encoded name' => ['/docs/XMLDownload.aspx?_Division_=1&%5FDivision%5F=2', 'conflicting divisions'],
     'a division that is not a number' => ['/docs/XMLDownload.aspx?_Division_=abc', 'conflicting divisions'],
     'an empty division' => ['/docs/XMLDownload.aspx?_Division_=', 'conflicting divisions'],
+    'a division with a trailing newline' => ['/docs/XMLDownload.aspx?_Division_=1%0A', 'conflicting divisions'],
     'path and query disagree' => ['/api/v1/1/crm/Accounts?_Division_=2', 'conflicting divisions'],
     'beta path and query disagree' => ['/api/v1/beta/1/crm/Accounts?.division.=2', 'conflicting divisions'],
 ]);
