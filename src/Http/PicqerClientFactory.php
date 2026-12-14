@@ -8,7 +8,6 @@ use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Support\ExactCache;
-use Fridzema\Exact\Tokens\CredentialLock;
 use GuzzleHttp\Client;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Contracts\Cache\Lock;
@@ -30,6 +29,54 @@ use Throwable;
  */
 final class PicqerClientFactory
 {
+    /**
+     * Seconds Guzzle may take to connect; the lock leases count it too.
+     */
+    public const int CONNECT_TIMEOUT = 10;
+
+    /**
+     * The seconds one request may take, from exact.timeout.
+     *
+     * @throws ExactConfigurationException when it is not positive
+     */
+    public static function timeout(): int
+    {
+        $timeout = config('exact.timeout');
+        $timeout = is_int($timeout) ? $timeout : 30;
+
+        if ($timeout <= 0) {
+            throw new ExactConfigurationException('exact.timeout must be a positive number of seconds.');
+        }
+
+        return $timeout;
+    }
+
+    /**
+     * The seconds a request waits for its turn, from exact.request_wait. Zero checks for
+     * contention without waiting.
+     *
+     * @throws ExactConfigurationException when it is negative
+     */
+    public static function requestWait(): int
+    {
+        $wait = config('exact.request_wait');
+        $wait = is_int($wait) ? $wait : 60;
+
+        if ($wait < 0) {
+            throw new ExactConfigurationException('exact.request_wait must be zero or more seconds.');
+        }
+
+        return $wait;
+    }
+
+    /**
+     * The request lock outlives a request that takes its full timeout.
+     */
+    public static function requestLockSeconds(): int
+    {
+        return self::timeout() + self::CONNECT_TIMEOUT + 15;
+    }
+
     /**
      * @param  callable(ResponseInterface, RequestInterface): void  $onResponse
      * @param  (callable(RequestInterface): void)|null  $guard
@@ -72,14 +119,12 @@ final class PicqerClientFactory
             );
         };
 
-        $timeout = config('exact.timeout');
-
         // Laravel's handler stack (fakes, recorder, global middleware) plus ours, and a
         // timeout: picqer sets none.
         return new Client([
             'handler' => Http::withMiddleware($middleware)->buildHandlerStack(),
-            'timeout' => is_int($timeout) ? $timeout : 30,
-            'connect_timeout' => 10,
+            'timeout' => self::timeout(),
+            'connect_timeout' => self::CONNECT_TIMEOUT,
             // A redirect would carry the token to a destination the guard never saw.
             'allow_redirects' => false,
             // Laravel 12's fake and before-sending handlers read these options, which only
@@ -99,11 +144,11 @@ final class PicqerClientFactory
      */
     private static function waitForTurn(string $sequence): ?Lock
     {
-        $lock = ExactCache::lockProvider()->lock("exact:request:{$sequence}", CredentialLock::seconds());
-        $wait = config('exact.request_wait');
+        $lock = ExactCache::lockProvider()->lock("exact:request:{$sequence}", self::requestLockSeconds());
+        $wait = self::requestWait();
 
         try {
-            $lock->block(is_int($wait) ? $wait : 60);
+            $lock->block($wait);
         } catch (LockTimeoutException $exception) {
             throw new ExactTransportException('Timed out waiting for other Exact requests to finish; this request was not sent.', 0, $exception, '', RequestOutcome::NotSent);
         } catch (Throwable $exception) {

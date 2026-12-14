@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Fridzema\Exact\Tokens;
 
+use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Exceptions\RequestOutcome;
+use Fridzema\Exact\Http\PicqerClientFactory;
 use Fridzema\Exact\Support\ExactCache;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -58,13 +60,15 @@ final class CredentialLock
     }
 
     /**
-     * The lock must outlive the slowest token request, or a second worker could refresh
-     * with a refresh token Exact has already rotated and disconnect the connection.
+     * The lock must outlive the slowest refresh: the wait for the request turn, the token
+     * request with its connect timeout, and storing the new tokens. Otherwise a second
+     * worker could refresh with a refresh token Exact has already rotated and disconnect
+     * the connection.
+     *
+     * @throws ExactConfigurationException when the timeout or the request wait is invalid
      */
     public static function seconds(): int
     {
-        $timeout = config('exact.timeout');
-
-        return max(30, (is_int($timeout) ? $timeout : 30) + 15);
+        return PicqerClientFactory::requestWait() + PicqerClientFactory::timeout() + PicqerClientFactory::CONNECT_TIMEOUT + 30;
     }
 }
