@@ -162,6 +162,30 @@ it('reports a token failure after an earlier write in the callback as not sent',
     Http::assertSent(fn (Request $r): bool => $r->url() === OUTCOME_TOKEN_URL);
 });
 
+it('reports an unreadable token answer after an earlier write in the callback as not sent', function (): void {
+    outcomeTokens(600);
+    Http::fake([
+        OUTCOME_TOKEN_URL => Http::response('access_token=new-secret-access', 200),
+        '*' => Http::response(['d' => ['ID' => 'a']], 201),
+    ]);
+
+    $e = rescue(fn () => Exact::connection()->call(function (Connection $picqer): mixed {
+        $picqer->post('salesinvoice/SalesInvoices', '{}');
+
+        outcomeTokens(5);
+        $picqer->setTokenExpires(0);
+
+        return $picqer->post('salesinvoice/SalesInvoices', '{}');
+    }), fn (Throwable $e) => $e, false);
+
+    // The first write was dispatched; the refresh for the second starts a new request.
+    expect($e)->toBeInstanceOf(ExactTransportException::class)
+        ->and($e->outcome())->toBe(RequestOutcome::NotSent)
+        ->and($e->getMessage())->not->toContain('new-secret-access')
+        ->and($e->getPrevious())->toBeNull()
+        ->and(outcomeBusinessPosts())->toBe(1);
+});
+
 it('restores the outer frame after a nested call fails at its token refresh', function (): void {
     outcomeTokens(600);
     Http::fake(function (Request $request) {
