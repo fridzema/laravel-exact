@@ -8,6 +8,7 @@ use Fridzema\Exact\Exceptions\ExactNotConnectedException;
 use Fridzema\Exact\Exceptions\ExactRateLimitedException;
 use Fridzema\Exact\Exceptions\ExactRejectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
+use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
@@ -56,6 +57,7 @@ it('turns a 400 with a message into Rejected', function (): void {
     expect($exception)->toBeInstanceOf(ExactRejectedException::class)
         ->and($exception->status)->toBe(400)
         ->and($exception->exactMessage)->toBe('Ongeldige waarde')
+        ->and($exception->outcome())->toBe(RequestOutcome::Refused)
         ->and($exception->getPrevious())->toBeInstanceOf(ApiException::class);
 });
 
@@ -73,7 +75,8 @@ it('turns a 5xx with a message on a write into Transport that keeps the message'
     expect($exception)->toBeInstanceOf(ExactTransportException::class)
         ->and($exception->getMessage())->toBe('Exact failed with HTTP 500: Verplicht: Artikelgroep')
         ->and($exception->exactMessage)->toBe('Verplicht: Artikelgroep')
-        ->and($exception->getCode())->toBe(500);
+        ->and($exception->getCode())->toBe(500)
+        ->and($exception->outcome())->toBe(RequestOutcome::Unknown);
 })->with(['POST', 'PUT', 'DELETE']);
 
 it('turns a 4xx with a message on a write into Rejected', function (): void {
@@ -141,7 +144,25 @@ it('turns an unreadable answer into Transport without quoting it', function (): 
 });
 
 it('turns a 401 into NotConnected', function (): void {
-    expect(failWith(401))->toBeInstanceOf(ExactNotConnectedException::class);
+    $exception = failWith(401);
+
+    expect($exception)->toBeInstanceOf(ExactNotConnectedException::class)
+        ->and($exception->getCode())->toBe(401)
+        ->and($exception->outcome())->toBe(RequestOutcome::Refused);
+});
+
+it('turns a token invalid_grant into NotConnected without the token answer', function (): void {
+    app(TokenRepository::class)->store('default', new StoredTokens('access', 'refresh', CarbonImmutable::now()->addSeconds(5)));
+    Http::fake(['*/api/oauth2/token' => Http::response(['error' => 'invalid_grant', 'error_description' => 'refresh token refresh was revoked'], 400)]);
+
+    $exception = rescue(fn () => Exact::connection()->post('crm/Accounts', ['Name' => 'x']), fn (Throwable $e) => $e, false);
+
+    expect($exception)->toBeInstanceOf(ExactNotConnectedException::class)
+        ->and($exception->getCode())->toBe(0)
+        ->and($exception->outcome())->toBe(RequestOutcome::NotSent)
+        ->and($exception->getMessage())->not->toContain('revoked')
+        ->and($exception->getPrevious())->toBeNull();
+    Http::assertSentCount(1);
 });
 
 it('turns a minute 429 without daily headers into a minutely RateLimited', function (): void {
@@ -157,10 +178,30 @@ it('turns a minute 429 without daily headers into a minutely RateLimited', funct
     expect($exception)->toBeInstanceOf(ExactRateLimitedException::class)
         ->and($exception->limit)->toBe('minutely')
         ->and($exception->retryAt->equalTo($reset))->toBeTrue()
-        ->and($exception->getCode())->toBe(429);
+        ->and($exception->getCode())->toBe(429)
+        ->and($exception->outcome())->toBe(RequestOutcome::Refused);
     Event::assertDispatched(ExactRateLimited::class, fn (ExactRateLimited $event): bool => $event->connection === 'default'
         && $event->division === 1
         && $event->limit === 'minutely');
+});
+
+it('turns a token 429 into RateLimited for a request that was not sent', function (): void {
+    app(TokenRepository::class)->store('default', new StoredTokens('access', 'refresh', CarbonImmutable::now()->addSeconds(5)));
+    $reset = CarbonImmutable::now()->addSeconds(40)->startOfSecond();
+    Http::fake(['*/api/oauth2/token' => Http::response(['error' => 'too_many_requests', 'error_description' => 'refresh token refresh'], 429, [
+        'X-RateLimit-Minutely-Limit' => '60',
+        'X-RateLimit-Minutely-Remaining' => '0',
+        'X-RateLimit-Minutely-Reset' => (string) $reset->getTimestampMs(),
+    ])]);
+
+    $exception = rescue(fn () => Exact::connection()->post('crm/Accounts', ['Name' => 'x']), fn (Throwable $e) => $e, false);
+
+    expect($exception)->toBeInstanceOf(ExactRateLimitedException::class)
+        ->and($exception->limit)->toBe('minutely')
+        ->and($exception->retryAt->equalTo($reset))->toBeTrue()
+        ->and($exception->outcome())->toBe(RequestOutcome::NotSent)
+        ->and($exception->getPrevious())->toBeNull();
+    Http::assertSentCount(1);
 });
 
 it('fires ExactRateLimited for a call without a division', function (): void {
@@ -196,4 +237,16 @@ it('leaves exceptions from the caller untouched', function (): void {
 
     expect(fn () => Exact::connection()->call(fn (): never => throw new LogicException('mine')))
         ->toThrow(LogicException::class, 'mine');
+});
+
+it('leaves exceptions from the caller untouched after a refresh', function (): void {
+    app(TokenRepository::class)->store('default', new StoredTokens('access', 'refresh', CarbonImmutable::now()->addSeconds(5)));
+    Http::fake(['*/api/oauth2/token' => Http::response(['access_token' => 'new-access', 'refresh_token' => 'new-refresh', 'expires_in' => '600'])]);
+
+    expect(fn () => Exact::connection()->call(function (Connection $picqer): never {
+        $picqer->checkOrAcquireAccessToken();
+
+        throw new LogicException('mine');
+    }))->toThrow(LogicException::class, 'mine');
+    Http::assertSentCount(1);
 });

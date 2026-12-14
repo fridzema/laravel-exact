@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Fridzema\Exact\Tokens;
 
 use Fridzema\Exact\Exceptions\ExactTransportException;
+use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Support\ExactCache;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -21,7 +22,8 @@ final class CredentialLock
     /**
      * Acquire the lock, waiting up to WAIT_SECONDS for another holder.
      *
-     * @throws ExactTransportException when another holder keeps it too long
+     * @throws ExactTransportException when another holder keeps it too long; whatever
+     *                                 waited on the lock was not sent
      */
     public static function acquire(string $connection): Lock
     {
@@ -30,7 +32,7 @@ final class CredentialLock
         try {
             $lock->block(self::WAIT_SECONDS);
         } catch (LockTimeoutException $exception) {
-            throw new ExactTransportException("Timed out waiting for another change to the tokens of Exact connection \"{$connection}\".", 0, $exception);
+            throw new ExactTransportException("Timed out waiting for another change to the tokens of Exact connection \"{$connection}\".", 0, $exception, '', RequestOutcome::NotSent);
         }
 
         return $lock;

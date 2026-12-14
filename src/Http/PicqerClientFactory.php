@@ -6,6 +6,7 @@ namespace Fridzema\Exact\Http;
 
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
+use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Support\ExactCache;
 use Fridzema\Exact\Tokens\CredentialLock;
 use GuzzleHttp\Client;
@@ -24,17 +25,19 @@ use Throwable;
  *
  * Every request first passes $guard, which throws to stop it before it is sent. With a
  * $sequence key, requests that share the key run one at a time across all processes,
- * as Exact requires: it does not allow parallel calls.
+ * as Exact requires: it does not allow parallel calls. $onDispatch runs once the request
+ * has its turn, immediately before it is handed to the HTTP handler.
  */
 final class PicqerClientFactory
 {
     /**
      * @param  callable(ResponseInterface, RequestInterface): void  $onResponse
      * @param  (callable(RequestInterface): void)|null  $guard
+     * @param  (callable(RequestInterface): void)|null  $onDispatch
      */
-    public function make(callable $onResponse, ?callable $guard = null, ?string $sequence = null): Client
+    public function make(callable $onResponse, ?callable $guard = null, ?string $sequence = null, ?callable $onDispatch = null): Client
     {
-        $middleware = static fn (callable $handler): callable => static function (RequestInterface $request, array $options) use ($handler, $onResponse, $guard, $sequence): PromiseInterface {
+        $middleware = static fn (callable $handler): callable => static function (RequestInterface $request, array $options) use ($handler, $onResponse, $guard, $sequence, $onDispatch): PromiseInterface {
             if ($guard !== null) {
                 $guard($request);
             }
@@ -42,6 +45,10 @@ final class PicqerClientFactory
             $lock = $sequence === null ? null : self::waitForTurn($sequence);
 
             try {
+                if ($onDispatch !== null) {
+                    $onDispatch($request);
+                }
+
                 /** @var PromiseInterface $promise */
                 $promise = $handler($request, $options);
             } catch (Throwable $exception) {
@@ -98,7 +105,7 @@ final class PicqerClientFactory
         try {
             $lock->block(is_int($wait) ? $wait : 60);
         } catch (LockTimeoutException $exception) {
-            throw new ExactTransportException('Timed out waiting for other Exact requests to finish; this request was not sent.', 0, $exception);
+            throw new ExactTransportException('Timed out waiting for other Exact requests to finish; this request was not sent.', 0, $exception, '', RequestOutcome::NotSent);
         } catch (Throwable $exception) {
             report($exception);
 

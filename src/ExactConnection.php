@@ -13,6 +13,7 @@ use Fridzema\Exact\Exceptions\ExactNotConnectedException;
 use Fridzema\Exact\Exceptions\ExactRateLimitedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Http\PicqerClientFactory;
+use Fridzema\Exact\Http\RequestContext;
 use Fridzema\Exact\RateLimits\RateLimits;
 use Fridzema\Exact\RateLimits\RateLimitStore;
 use Fridzema\Exact\Tokens\CredentialLock;
@@ -38,6 +39,8 @@ final class ExactConnection
 
     private ?TokenRefresher $refresher = null;
 
+    private readonly RequestContext $context;
+
     public function __construct(
         private readonly ConnectionConfig $config,
         private readonly ?int $division,
@@ -49,6 +52,8 @@ final class ExactConnection
         if ($division !== null && ! $config->allows($division)) {
             throw new ExactConfigurationException($config->refusal($division));
         }
+
+        $this->context = new RequestContext;
     }
 
     /**
@@ -248,6 +253,8 @@ final class ExactConnection
     public function call(callable $callback): mixed
     {
         $picqer = null;
+        // A frame of its own, so a nested call cannot change what this one reports.
+        $this->context->begin();
 
         try {
             $picqer = $this->client();
@@ -259,13 +266,15 @@ final class ExactConnection
                 $this->markRefusedTokenDisconnected($picqer->getRefreshToken());
             }
 
-            $translated = $this->errors->translate($exception, $this->config->name);
+            $translated = $this->errors->translate($exception, $this->config->name, $this->context);
 
             if ($translated instanceof ExactRateLimitedException) {
                 ExactRateLimited::dispatch($this->config->name, $this->division, $translated->retryAt, $translated->limit);
             }
 
             throw $translated;
+        } finally {
+            $this->context->end();
         }
     }
 
@@ -352,8 +361,20 @@ final class ExactConnection
                     rescue(fn () => $this->rateLimits->record($this->config->name, $division, $response));
                 }
             },
-            $this->guard(...),
+            function (RequestInterface $request): void {
+                // Token requests belong to the credential acquisition that started them.
+                if (! self::isTokenRequest($request)) {
+                    $this->context->requesting();
+                }
+
+                $this->guard($request);
+            },
             config('exact.sequential_requests', true) === false ? null : $this->config->sequenceKey(),
+            function (RequestInterface $request): void {
+                if (! self::isTokenRequest($request)) {
+                    $this->context->dispatched();
+                }
+            },
         ));
         $this->refresher()->attach($client);
 
@@ -380,7 +401,7 @@ final class ExactConnection
             throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" only calls {$this->config->baseUrl}.");
         }
 
-        if ($uri->getPath() === '/api/oauth2/token' || self::namesNoDivision($uri->getPath())) {
+        if (self::isTokenRequest($request) || self::namesNoDivision($uri->getPath())) {
             return;
         }
 
@@ -422,6 +443,11 @@ final class ExactConnection
         return null;
     }
 
+    private static function isTokenRequest(RequestInterface $request): bool
+    {
+        return $request->getUri()->getPath() === '/api/oauth2/token';
+    }
+
     /**
      * REST endpoints that belong to the user rather than to a division.
      */
@@ -432,7 +458,7 @@ final class ExactConnection
 
     private function refresher(): TokenRefresher
     {
-        return $this->refresher ??= new TokenRefresher($this->config->name, $this->tokens);
+        return $this->refresher ??= new TokenRefresher($this->config->name, $this->tokens, $this->context);
     }
 
     /**

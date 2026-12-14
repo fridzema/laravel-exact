@@ -8,8 +8,9 @@ use Throwable;
 
 /**
  * Exact could not be reached, failed with a 5xx, or answered in a way that could not be
- * read. A write may or may not have taken effect: check before sending it again.
- * $exactMessage holds Exact's own message when it sent one, otherwise it is empty.
+ * read. Unless outcome() is NotSent, a write may or may not have taken effect: check
+ * before sending it again. $exactMessage holds Exact's own message when it sent one,
+ * otherwise it is empty.
  */
 final class ExactTransportException extends ExactException
 {
@@ -18,7 +19,13 @@ final class ExactTransportException extends ExactException
         int $code = 0,
         ?Throwable $previous = null,
         public readonly string $exactMessage = '',
+        private readonly RequestOutcome $outcome = RequestOutcome::Unknown,
     ) {
         parent::__construct($message, $code, $previous);
+    }
+
+    public function outcome(): RequestOutcome
+    {
+        return $this->outcome;
     }
 }

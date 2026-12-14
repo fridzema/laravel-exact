@@ -8,7 +8,8 @@ use Carbon\CarbonImmutable;
 use Throwable;
 
 /**
- * Exact refused the request because a rate limit is used up. Retry at $retryAt.
+ * A rate limit is used up. Retry at $retryAt. Usually Exact refused the request itself;
+ * when the token request was refused first, the request was never sent.
  */
 final class ExactRateLimitedException extends ExactException
 {
@@ -20,7 +21,13 @@ final class ExactRateLimitedException extends ExactException
         public readonly CarbonImmutable $retryAt,
         public readonly string $limit,
         ?Throwable $previous = null,
+        private readonly RequestOutcome $outcome = RequestOutcome::Refused,
     ) {
         parent::__construct($message, 429, $previous);
+    }
+
+    public function outcome(): RequestOutcome
+    {
+        return $this->outcome;
     }
 }

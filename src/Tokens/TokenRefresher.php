@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use Fridzema\Exact\Events\ExactTokenRefreshed;
 use Fridzema\Exact\Exceptions\ExactNotConnectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
+use Fridzema\Exact\Http\RequestContext;
 use Fridzema\Exact\Support\ExactCache;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Support\Facades\Crypt;
@@ -33,6 +34,7 @@ final class TokenRefresher
     public function __construct(
         private readonly string $connection,
         private readonly TokenRepository $tokens,
+        private readonly ?RequestContext $context = null,
     ) {}
 
     public function attach(Connection $picqer): void
@@ -61,6 +63,9 @@ final class TokenRefresher
 
     public function lock(Connection $picqer): void
     {
+        // Credentials come before the request that waits on them: from here until that
+        // request starts, a failure belongs to this acquisition and nothing was sent.
+        $this->context?->refreshing();
         $this->lock = CredentialLock::acquire($this->connection);
     }
 
@@ -192,9 +197,16 @@ final class TokenRefresher
         return "exact:unsaved-tokens:{$connection}";
     }
 
+    /**
+     * picqer calls this in a finally block. A lock that cannot be released expires on its
+     * own; the failure is reported but must not replace the refresh's own result, which
+     * says whether the waiting request was sent.
+     */
     public function unlock(Connection $picqer): void
     {
-        $this->lock?->release();
+        $lock = $this->lock;
         $this->lock = null;
+
+        rescue(static fn () => $lock?->release());
     }
 }
