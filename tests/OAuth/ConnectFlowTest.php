@@ -330,7 +330,7 @@ it('answers a sanitized 502 when the token endpoint cannot be reached', function
 function connectUseRequestLockFailure(): void
 {
     // Only the request turn fails; the credential lock around the exchange still works.
-    Cache::extend('connect-failing', static fn (): Repository => new Repository(new class extends ArrayStore
+    Cache::extend('connect-failing', fn (): Repository => new Repository(new class extends ArrayStore
     {
         /**
          * @param  string  $name
@@ -385,7 +385,7 @@ it('answers a sanitized 502 for a malformed success body', function (): void {
 it('fails closed with a 502 when the lock backend is down for the whole callback', function (): void {
     fakeTokenEndpoint();
     [$url] = connectLeakState();
-    Cache::extend('connect-down', static fn (): Repository => new Repository(new FailingLockStore));
+    Cache::extend('connect-down', fn (): Repository => new Repository(new FailingLockStore));
     config()->set('cache.stores.connect-down', ['driver' => 'connect-down']);
     config()->set('exact.lock_store', 'connect-down');
 
@@ -428,7 +428,7 @@ it('does not turn a non-transport error into a connection failure', function ():
 
 function connectUseRefreshLockFailure(): void
 {
-    Cache::extend('connect-refresh-failing', static fn (): Repository => new Repository(new class extends ArrayStore
+    Cache::extend('connect-refresh-failing', fn (): Repository => new Repository(new class extends ArrayStore
     {
         /**
          * @param  string  $name
