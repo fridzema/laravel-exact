@@ -64,6 +64,14 @@ return [
 
     'request_wait' => 60,
 
+    /*
+     * Exact pads some codes with spaces up to their field width: VAT code 20 comes back as
+     * "20 ". With this on, get(), lazy(), post() and put() remove the trailing spaces of every
+     * field named Code or ending in Code (VATCode, ItemCode, ...), in expanded rows too.
+     * Picqer models are not changed.
+     */
+    'trim_codes' => env('EXACT_TRIM_CODES', true),
+
     'routes' => [
         'prefix' => 'exact',
 

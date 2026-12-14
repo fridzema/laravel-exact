@@ -2,6 +2,17 @@
 
 All notable changes to `laravel-exact` will be documented in this file.
 
+## Unreleased
+
+### Changed (may break code written against alpha.2)
+
+- `get()`, `lazy()`, `post()` and `put()` remove the trailing spaces Exact pads codes with (`"20 "` becomes `"20"`) in every field named `Code` or ending in `Code`, in expanded rows too. Set `trim_codes` to `false` for the old behaviour.
+
+### Added
+
+- `ExactConnection::salesInvoiceUrl($invoiceId)`: the page of a sales invoice or credit note in Exact's web app (`docs/SlsEntrySalesInvoice.aspx`; `SlsInvoice.aspx` answers 404), for "Open in Exact" links.
+- `ExactConnection::webUrl($page, $query)`: any other page of the web app in the connection's division.
+
 ## v0.1.0-alpha.2 - 2026-12-11
 
 ### Changed (may break code written against alpha.1)

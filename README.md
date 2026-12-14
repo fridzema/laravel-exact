@@ -111,7 +111,13 @@ $invoices = $exact->call(fn () => $exact->model(SalesInvoice::class)->filter("In
 $exact->call(fn (\Picqer\Financials\Exact\Connection $picqer) => $picqer->download('Items'));
 
 $exact->rateLimits(); // last known minute and daily limits of this division
+
+// "Open in Exact" links for a person signed in to Exact, built from base_url and the division
+$exact->salesInvoiceUrl($invoiceId);                       // a sales invoice or credit note (InvoiceID)
+$exact->webUrl('XMLUploadBg.aspx', ['Topic' => 'Layouts']); // any other page of the web app
 ```
+
+Exact pads some codes with spaces up to their field width: VAT code 20 comes back as `"20 "`. `get()`, `lazy()`, `post()` and `put()` remove the trailing spaces of every field named `Code` or ending in `Code` (`VATCode`, `ItemCode`, ...), in expanded rows too. Set `trim_codes` (`EXACT_TRIM_CODES`) to `false` to get Exact's values unchanged. Picqer models are not changed.
 
 `php artisan exact:divisions` lists the divisions the connected user can reach.
 
