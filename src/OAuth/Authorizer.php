@@ -74,18 +74,30 @@ final class Authorizer
             );
         }
 
-        if (! is_string($accessToken) || ! is_string($refreshToken)) {
+        $lifetime = self::lifetime($response->json('expires_in'));
+
+        if (! $response->successful()
+            || ! is_string($accessToken) || $accessToken === ''
+            || ! is_string($refreshToken) || $refreshToken === ''
+            || $lifetime === null) {
             // Never quote this answer: it may hold half a token pair.
             throw new ExactTransportException('Exact answered without a token pair.', $status);
         }
 
-        $expiresIn = $response->json('expires_in');
-
         return new StoredTokens(
             accessToken: $accessToken,
             refreshToken: $refreshToken,
-            expiresAt: CarbonImmutable::now()->addSeconds(is_numeric($expiresIn) ? (int) $expiresIn : 600),
+            expiresAt: CarbonImmutable::now()->addSeconds($lifetime),
         );
+    }
+
+    private static function lifetime(mixed $value): ?int
+    {
+        if (is_string($value) && preg_match('/^\d+$/', $value) === 1) {
+            $value = (int) $value;
+        }
+
+        return is_int($value) && $value > 0 ? $value : null;
     }
 
     /**

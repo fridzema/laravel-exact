@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Fridzema\Exact\Http;
 
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
+use Fridzema\Exact\Exceptions\ExactRejectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Support\ExactCache;
@@ -106,8 +107,12 @@ final class PicqerClientFactory
 
             return $promise->then(
                 static function (ResponseInterface $response) use ($request, $onResponse, $lock): ResponseInterface {
-                    rescue(static fn () => $lock?->release(), report: false);
-                    $onResponse($response, $request);
+                    try {
+                        $onResponse($response, $request);
+                        self::requireSuccess($response, $request);
+                    } finally {
+                        rescue(static fn () => $lock?->release(), report: false);
+                    }
 
                     return $response;
                 },
@@ -132,6 +137,71 @@ final class PicqerClientFactory
             'laravel_data' => [],
             'on_stats' => static function (): void {},
         ]);
+    }
+
+    /**
+     * Only a 2xx answer is a result. Anything else that reaches here (Guzzle throws no
+     * exception for a redirect, and ours are never followed) is refused before picqer reads
+     * its body. A 2xx token answer must also hold a usable pair, or picqer would install it.
+     *
+     * @throws ExactRejectedException a read that was answered with a non-2xx status
+     * @throws ExactTransportException a write or token request answered with a non-2xx status, or
+     *                                 a token answer that is no usable token pair
+     */
+    private static function requireSuccess(ResponseInterface $response, RequestInterface $request): void
+    {
+        $status = $response->getStatusCode();
+        $isToken = Endpoint::parse($request->getUri())->kind === EndpointKind::Token;
+
+        if ($status >= 200 && $status < 300) {
+            if ($isToken && ! self::isTokenPair($response)) {
+                throw new ExactTransportException('Exact answered a token request without a usable token pair.', $status, null, '', RequestOutcome::NotSent);
+            }
+
+            return;
+        }
+
+        // 4xx and 5xx have their own translation; a 1xx or 3xx would otherwise pass as a result.
+        if ($status >= 400) {
+            return;
+        }
+
+        if ($isToken) {
+            throw new ExactTransportException("Exact answered HTTP {$status} to a token request.", $status, null, '', RequestOutcome::NotSent);
+        }
+
+        if (in_array(strtoupper($request->getMethod()), ['GET', 'HEAD'], true)) {
+            throw new ExactRejectedException("Exact answered HTTP {$status} instead of a result.", $status, '');
+        }
+
+        throw new ExactTransportException("Exact answered HTTP {$status} to a write; whether it took effect is unknown.", $status, null, '', RequestOutcome::Unknown);
+    }
+
+    private static function isTokenPair(ResponseInterface $response): bool
+    {
+        $body = $response->getBody();
+        $json = (string) $body;
+
+        if ($body->isSeekable()) {
+            $body->rewind();
+        }
+
+        $data = json_decode($json, true);
+
+        if (! is_array($data)) {
+            return false;
+        }
+
+        foreach (['access_token', 'refresh_token'] as $key) {
+            if (! is_string($data[$key] ?? null) || $data[$key] === '') {
+                return false;
+            }
+        }
+
+        $lifetime = $data['expires_in'] ?? null;
+
+        return (is_int($lifetime) && $lifetime > 0)
+            || (is_string($lifetime) && preg_match('/^\d+$/', $lifetime) === 1 && (int) $lifetime > 0);
     }
 
     /**

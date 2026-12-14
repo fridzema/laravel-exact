@@ -7,6 +7,7 @@ use Fridzema\Exact\ConnectionConfig;
 use Fridzema\Exact\Events\ExactDisconnected;
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Exceptions\ExactNotConnectedException;
+use Fridzema\Exact\Exceptions\ExactRejectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Support\ExactCache;
@@ -122,10 +123,10 @@ describe('the outbound guard', function (): void {
         Http::assertSentCount(1);
     });
 
-    it('does not follow redirects', function (): void {
+    it('does not follow redirects and rejects them', function (): void {
         Http::fake(['*' => Http::response('', 302, ['Location' => 'https://evil.example/steal'])]);
 
-        expect(fn () => Exact::connection()->get('crm/Accounts'))->toThrow(ExactTransportException::class);
+        expect(fn () => Exact::connection()->get('crm/Accounts'))->toThrow(ExactRejectedException::class);
         Http::assertSentCount(1);
     });
 });
