@@ -9,6 +9,8 @@ use Throwable;
 /**
  * Writes a token pair Exact has just issued. Exact has already invalidated the previous
  * refresh token by then, so a write that throws is tried again: three attempts in all.
+ *
+ * @internal
  */
 final class TokenWriter
 {

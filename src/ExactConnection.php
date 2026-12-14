@@ -348,8 +348,10 @@ final class ExactConnection
     }
 
     /**
-     * Refresh the token pair when the access token has expired, or always with $force.
-     * Without $force, a pair another worker refreshed a moment ago is used as it is.
+     * Refresh the token pair when the access token has expired. $force also replaces a
+     * pair that has not expired, but only once Exact accepts a new one for it: from 570
+     * seconds after it was issued (TokenRefresher::MIN_SECONDS_BETWEEN_PAIRS). A younger
+     * pair, such as one another worker refreshed a moment ago, is used as it is.
      *
      * @return bool whether this call stored a new token pair
      *

@@ -28,6 +28,8 @@ use Psr\Http\Message\UriInterface;
  * (any case, with "." or a space for "_") that is not a number or that appears with two
  * different values; and a Rest or Beta address whose query names another division than
  * its path. Messages never carry the address.
+ *
+ * @internal
  */
 final readonly class Endpoint
 {

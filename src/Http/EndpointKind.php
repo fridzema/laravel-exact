@@ -6,6 +6,8 @@ namespace Fridzema\Exact\Http;
 
 /**
  * What an outgoing Exact address is, see Endpoint for the supported routes.
+ *
+ * @internal
  */
 enum EndpointKind
 {

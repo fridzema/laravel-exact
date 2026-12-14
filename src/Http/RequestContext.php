@@ -7,12 +7,15 @@ namespace Fridzema\Exact\Http;
 /**
  * How far one operation got with the request it is making: whether it is acquiring
  * credentials (a token refresh, which comes before the business request) and whether the
- * business request was handed to the HTTP handler. ErrorTranslator reads it to tell a
- * failed refresh, which sent nothing, from a request that may have reached Exact.
+ * business request was handed to the HTTP handler. ErrorTranslator asks isRefreshing()
+ * only, to recognise a failed refresh whose exception names no request: such a refresh
+ * sent no business request. No outcome is derived from sent().
  *
  * Each wrapper call begins its own frame and ends it in finally, so a nested call leaves
  * the outer frame as it found it. Within a frame, every credential acquisition and every
  * business request starts over: the state never describes an earlier request.
+ *
+ * @internal
  */
 final class RequestContext
 {
