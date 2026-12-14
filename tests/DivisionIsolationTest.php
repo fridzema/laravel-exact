@@ -202,9 +202,8 @@ describe('wrapper writes stay in the connection division', function (): void {
         Http::assertSent(fn (Request $request): bool => str_contains($request->url(), '/api/v1/1/crm/Accounts'));
     });
 
-    it('reports a stale replacement on the wrapper client and leaves the exposed client without the late pair', function (): void {
+    it('reports a stale replacement on the wrapper client and keeps the lost pair off both clients', function (): void {
         app(TokenRepository::class)->store('default', new StoredTokens('old-access', 'old-refresh', CarbonImmutable::now()->addSeconds(5)));
-        $exposed = Exact::connection()->picqer();
 
         Http::fake([
             'https://start.exactonline.nl/api/oauth2/token' => function () {
@@ -215,6 +214,7 @@ describe('wrapper writes stay in the connection division', function (): void {
             },
             '*' => Http::response(['d' => ['results' => []]]),
         ]);
+        $exposed = Exact::connection()->picqer();
 
         $outcome = null;
 
@@ -224,9 +224,23 @@ describe('wrapper writes stay in the connection division', function (): void {
             $outcome = $exception->outcome();
         }
 
-        expect($outcome)->toBe(RequestOutcome::NotSent);
-        Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), '/crm/Accounts'));
-        expect($exposed->getAccessToken())->not->toBe('late-access')
+        expect($outcome)->toBe(RequestOutcome::NotSent)
+            ->and($exposed->getAccessToken())->not->toBe('fresh-access')
+            ->and($exposed->getRefreshToken())->not->toBe('fresh-refresh')
             ->and(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('late-refresh');
+        Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), '/crm/Accounts'));
+
+        // Each client picks up the pair that won the race on its next use.
+        Exact::connection()->call(fn (Connection $picqer): mixed => $picqer->get(ISOLATION_API.'/1/crm/Accounts'));
+        Exact::connection()->post('crm/Accounts', ['Name' => 'Example']);
+
+        $sent = Http::recorded(fn (Request $request): bool => str_contains($request->url(), '/crm/Accounts'));
+        expect($sent)->toHaveCount(2);
+
+        foreach ($sent as [$request]) {
+            expect($request->header('Authorization'))->toBe(['Bearer late-access']);
+        }
+
+        Http::assertNotSent(fn (Request $request): bool => in_array('Bearer fresh-access', $request->header('Authorization'), true));
     });
 });
