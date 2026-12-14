@@ -7,6 +7,7 @@ namespace Fridzema\Exact\Tokens;
 use Carbon\CarbonImmutable;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Models\ExactConnectionRecord;
+use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -44,9 +45,7 @@ final class EloquentTokenRepository implements ConditionalTokenRepository
      */
     public function replace(string $name, string $expectedRefreshToken, StoredTokens $tokens): bool
     {
-        $connection = (new ExactConnectionRecord)->getConnectionName();
-
-        return DB::connection($connection)->transaction(function () use ($name, $expectedRefreshToken, $tokens): bool {
+        return $this->databaseConnection()->transaction(function () use ($name, $expectedRefreshToken, $tokens): bool {
             $query = ExactConnectionRecord::onWriteConnection()->where('name', $name);
             $query->getQuery()->lockForUpdate();
             $record = $query->first();
@@ -59,6 +58,15 @@ final class EloquentTokenRepository implements ConditionalTokenRepository
 
             return true;
         });
+    }
+
+    /**
+     * The connection the tokens are written on. Its transaction level tells whether a
+     * write is durable when it returns or only once an outer transaction commits.
+     */
+    public function databaseConnection(): Connection
+    {
+        return DB::connection((new ExactConnectionRecord)->getConnectionName());
     }
 
     private function write(ExactConnectionRecord $record, string $name, StoredTokens $tokens): void

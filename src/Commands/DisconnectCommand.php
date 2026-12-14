@@ -7,6 +7,7 @@ namespace Fridzema\Exact\Commands;
 use Fridzema\Exact\ExactManager;
 use Fridzema\Exact\Exceptions\ExactException;
 use Fridzema\Exact\Tokens\CredentialLock;
+use Fridzema\Exact\Tokens\TokenRecovery;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Illuminate\Console\Command;
 
@@ -30,7 +31,16 @@ final class DisconnectCommand extends Command
 
         try {
             // Under the credential lock, so a refresh in flight cannot store its pair again.
-            CredentialLock::run($name, static fn () => $tokens->forget($name));
+            CredentialLock::run($name, static function () use ($tokens, $name): void {
+                // The generation of the stored pair is read before the record goes: a pair
+                // kept for a refresh of it would otherwise outlive the disconnect.
+                $current = $tokens->get($name);
+                $tokens->forget($name);
+
+                if ($current !== null) {
+                    (new TokenRecovery($tokens))->forget($name, $current->refreshToken);
+                }
+            });
         } catch (ExactException $exception) {
             $this->error($exception->getMessage());
 

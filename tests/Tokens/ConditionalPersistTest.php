@@ -17,6 +17,7 @@ use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Fridzema\Exact\Tokens\TokenWriter;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 
@@ -75,7 +76,9 @@ function conditionalPersistAssertAbandoned(mixed $exception, string $race): void
         'refusal' => expect($stored?->isDisconnected())->toBeTrue()
             ->and($stored?->refreshToken)->toBe('old-refresh'),
     };
-    expect(ExactCache::store()->get('exact:unsaved-tokens:default'))->toBeNull();
+    // Nor is it kept for recovery: neither in the slot of earlier versions nor for its generation.
+    expect(ExactCache::store()->get('exact:unsaved-tokens:default'))->toBeNull()
+        ->and(ExactCache::store()->get('exact:unsaved-tokens:default:'.hash_hmac('sha256', 'old-refresh', Crypt::getKey())))->toBeNull();
 }
 
 /**

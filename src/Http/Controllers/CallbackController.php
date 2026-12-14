@@ -11,10 +11,13 @@ use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\OAuth\Authorizer;
 use Fridzema\Exact\OAuth\OAuthState;
 use Fridzema\Exact\Tokens\CredentialLock;
+use Fridzema\Exact\Tokens\TokenRecovery;
 use Fridzema\Exact\Tokens\TokenRepository;
+use Fridzema\Exact\Tokens\TokenWriter;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Throwable;
 
 /**
  * Where Exact sends the user back after approving the app. Accepts only a valid one-time
@@ -40,13 +43,34 @@ final class CallbackController
         }
 
         $config = ConnectionConfig::fromConfig($connection);
+        $code = $request->string('code')->toString();
+
+        // Exact invalidates the previous refresh token as soon as it issues the new pair, so
+        // an arrangement that could lose that pair is refused before the code is exchanged.
+        (new TokenRecovery($tokens))->preflight(initial: true);
 
         try {
             // Under the credential lock, so a refresh that started from the previous pair
             // cannot overwrite or disconnect this new one.
-            CredentialLock::run($connection, static fn () => $tokens->store($connection, $authorizer->exchange($config, $request->string('code')->toString())));
+            $stored = CredentialLock::run($connection, static function () use ($tokens, $connection, $authorizer, $config, $code): bool {
+                $pair = $authorizer->exchange($config, $code);
+
+                try {
+                    TokenWriter::store($tokens, $connection, $pair);
+                } catch (Throwable $exception) {
+                    report($exception);
+
+                    return false;
+                }
+
+                return true;
+            });
         } catch (ExactRejectedException|ExactTransportException $exception) {
             return self::text($exception->getMessage(), 502);
+        }
+
+        if (! $stored) {
+            return self::text('Exact connected, but the new tokens could not be stored. Start the connection again.', 502);
         }
 
         ExactConnected::dispatch($connection);

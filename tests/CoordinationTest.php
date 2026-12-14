@@ -212,7 +212,7 @@ describe('credential changes', function (): void {
         ]);
 
         expect(fn () => Exact::connection()->get('crm/Accounts'))
-            ->toThrow(ExactTransportException::class, 'It is kept in the cache and stored on the next refresh.');
+            ->toThrow(ExactTransportException::class, 'The pair is kept and will be stored on the next call.');
         expect($tokens->get('default')?->refreshToken)->toBe('old-refresh');
 
         app()->forgetScopedInstances();

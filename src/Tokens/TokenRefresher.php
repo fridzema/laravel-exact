@@ -10,9 +10,7 @@ use Fridzema\Exact\Exceptions\ExactNotConnectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Http\RequestContext;
-use Fridzema\Exact\Support\ExactCache;
 use Illuminate\Contracts\Cache\Lock;
-use Illuminate\Support\Facades\Crypt;
 use Picqer\Financials\Exact\Connection;
 use Throwable;
 
@@ -21,7 +19,9 @@ use Throwable;
  * lock(), then reload() so a pair refreshed by another worker is picked up (picqer then
  * skips its own request), then persist() after a successful refresh, then unlock().
  * picqer installs the new pair on itself before persist() and sends the waiting request
- * with it after persist() returns, so persist() throws to stop that request.
+ * with it after persist() returns, so persist() throws to stop that request. persist()
+ * keeps the new pair in TokenRecovery before it writes it, and reload() stores a kept
+ * pair before anything else.
  */
 final class TokenRefresher
 {
@@ -34,11 +34,15 @@ final class TokenRefresher
     /** The refresh token of the pair reload() loaded onto picqer for the current refresh. */
     private ?string $replacing = null;
 
+    private readonly TokenRecovery $recovery;
+
     public function __construct(
         private readonly string $connection,
         private readonly TokenRepository $tokens,
         private readonly ?RequestContext $context = null,
-    ) {}
+    ) {
+        $this->recovery = new TokenRecovery($tokens);
+    }
 
     public function attach(Connection $picqer): void
     {
@@ -73,6 +77,9 @@ final class TokenRefresher
         // Credentials come before the request that waits on them: from here until that
         // request starts, a failure belongs to this acquisition and nothing was sent.
         $this->context?->refreshing();
+        // Before the lock and any token request: an arrangement that could lose the pair
+        // Exact issues is refused while nothing has been rotated yet.
+        $this->recovery->preflight();
         $this->lock = CredentialLock::acquire($this->connection);
     }
 
@@ -106,9 +113,19 @@ final class TokenRefresher
     public function reload(Connection $picqer): void
     {
         $this->replacing = null;
-        $this->recoverUnsavedPair();
-        // The pair picqer refreshes is the only pair the refresh may replace: it comes from
-        // this one read, never from a second one that could see another process's write.
+
+        try {
+            // A pair an earlier refresh of the stored pair received but could not store
+            // is stored first: the stored refresh token was spent on it.
+            $this->recovery->recover($this->connection, $this->load($picqer));
+        } catch (Throwable $exception) {
+            $this->clear($picqer);
+
+            throw $exception;
+        }
+
+        // The pair picqer refreshes is the only pair the refresh may replace: picqer gets it
+        // from this read, and the refresh keeps it as the pair to replace.
         $this->replacing = $this->load($picqer)->refreshToken;
 
         if ($this->forceNextRefresh) {
@@ -139,25 +156,30 @@ final class TokenRefresher
         }
 
         // Exact has already invalidated the previous refresh token: this pair is the only
-        // way back in without a new exact:connect, so try hard to keep it.
+        // way back in without a new exact:connect. It is kept before it is stored, so a
+        // write that fails or is rolled back can be repeated by the next refresh.
+        $kept = $this->recovery->remember($this->connection, $expected, $tokens);
+
         try {
             $stored = TokenWriter::replace($this->tokens, $this->connection, $expected, $tokens);
         } catch (Throwable $failure) {
-            $kept = rescue(fn (): bool => ExactCache::store()->put(self::unsavedKey($this->connection), Crypt::encrypt([
-                'access_token' => $tokens->accessToken,
-                'refresh_token' => $tokens->refreshToken,
-                'expires_at' => $tokens->expiresAt->getTimestamp(),
-                'replaces' => $expected,
-            ]), now()->addDays(30)), false);
+            // Not confirmed in storage: the waiting request must not use it, nor may a
+            // retained raw client later.
+            $this->clear($picqer);
 
             throw new ExactTransportException(
-                $kept === true
-                    ? "Exact issued a new token pair for connection \"{$this->connection}\", but storing it failed. It is kept in the cache and stored on the next refresh."
-                    : "Exact issued a new token pair for connection \"{$this->connection}\", but storing it failed. When the next call reports invalid_grant, run exact:connect.",
+                $kept
+                    ? "Exact issued a new token pair for connection \"{$this->connection}\", but storing it failed; the request was not sent. The pair is kept and will be stored on the next call."
+                    : "Exact issued a new token pair for connection \"{$this->connection}\", but neither storing nor keeping it succeeded; the request was not sent. Reconnection (exact:connect) may be required.",
                 0,
                 $failure,
+                '',
+                RequestOutcome::NotSent,
             );
         }
+
+        // Kept until the write commits; after a refusal the stored pair is another one.
+        $this->recovery->forget($this->connection, $expected);
 
         if (! $stored) {
             $this->abandon($picqer);
@@ -180,58 +202,19 @@ final class TokenRefresher
      */
     private function abandon(Connection $picqer): never
     {
-        $picqer->setAccessToken(null);
-        $picqer->setRefreshToken(null);
-        $picqer->setTokenExpires(0);
+        $this->clear($picqer);
 
-        try {
-            $current = $this->tokens->get($this->connection);
-        } catch (Throwable $exception) {
-            throw new ExactTransportException("The tokens of Exact connection \"{$this->connection}\" changed while they were being refreshed; the request was not sent.", 0, $exception, '', RequestOutcome::NotSent);
-        }
-
-        if ($current === null || $current->isDisconnected()) {
-            throw new ExactNotConnectedException("Exact connection \"{$this->connection}\" was disconnected while its tokens were being refreshed; the request was not sent. Run exact:connect.");
-        }
-
-        throw new ExactTransportException("Exact connection \"{$this->connection}\" was connected again while its tokens were being refreshed; the request was not sent.", 0, null, '', RequestOutcome::NotSent);
+        throw TokenRecovery::superseded($this->tokens, $this->connection);
     }
 
     /**
-     * Store a pair that a refresh received but could not store, unless the stored pair has
-     * changed since (a reconnect, or a disconnect). Runs under the credential lock.
+     * Take the pair off picqer, so its next use starts from what is stored.
      */
-    private function recoverUnsavedPair(): void
+    private function clear(Connection $picqer): void
     {
-        $cache = ExactCache::store();
-        $encrypted = $cache->get(self::unsavedKey($this->connection));
-
-        if (! is_string($encrypted)) {
-            return;
-        }
-
-        $pair = rescue(static fn (): mixed => Crypt::decrypt($encrypted), null, false);
-
-        if (is_array($pair) && is_string($pair['access_token'] ?? null) && is_string($pair['refresh_token'] ?? null) && is_int($pair['expires_at'] ?? null)) {
-            $stored = $this->tokens->get($this->connection);
-
-            // Only the pair the refresh started from may be replaced: after a reconnect or
-            // a disconnect, the kept pair is stale.
-            if ($stored !== null && ! $stored->isDisconnected() && is_string($pair['replaces'] ?? null) && hash_equals($pair['replaces'], $stored->refreshToken)) {
-                $this->tokens->store($this->connection, new StoredTokens(
-                    accessToken: $pair['access_token'],
-                    refreshToken: $pair['refresh_token'],
-                    expiresAt: CarbonImmutable::createFromTimestamp($pair['expires_at']),
-                ));
-            }
-        }
-
-        $cache->forget(self::unsavedKey($this->connection));
-    }
-
-    private static function unsavedKey(string $connection): string
-    {
-        return "exact:unsaved-tokens:{$connection}";
+        $picqer->setAccessToken(null);
+        $picqer->setRefreshToken(null);
+        $picqer->setTokenExpires(0);
     }
 
     /**
