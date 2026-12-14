@@ -15,11 +15,15 @@ use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRecovery;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Illuminate\Cache\ArrayStore;
+use Illuminate\Database\DatabaseTransactionRecord;
+use Illuminate\Database\DatabaseTransactionsManager;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -587,4 +591,58 @@ it('refuses the callback before the code exchange when the tokens would be writt
 
     Http::assertNothingSent();
     expect(app(TokenRepository::class)->get('default'))->toBeNull();
+});
+
+it('reports a pair that could not be kept once the transaction holding its write rolls back', function (): void {
+    recoverySpyStore()->onPut = fn (): bool => false;
+    recoverySeed();
+    recoveryFakeExact();
+    Exceptions::fake();
+
+    recoveryRolledBack(function (): void {
+        Exact::connection()->get('crm/Accounts');
+
+        Exceptions::assertNothingReported();
+    });
+
+    Exceptions::assertReportedCount(1);
+    Exceptions::assertReported(function (ExactTransportException $exception): bool {
+        recoveryAssertNoSecrets($exception->getMessage());
+
+        return str_contains($exception->getMessage(), 'rolled back') && str_contains($exception->getMessage(), 'exact:connect');
+    });
+    expect(recoveryStoredRefresh())->toBe('old-refresh');
+})->skip(fn (): bool => ! method_exists(DatabaseTransactionRecord::class, 'addCallbackForRollback'), 'Rollback callbacks arrived in Laravel 12.10.');
+
+it('reports nothing when the transaction holding the write of a pair that could not be kept commits', function (): void {
+    recoverySpyStore()->onPut = fn (): bool => false;
+    recoverySeed();
+    recoveryFakeExact();
+    Exceptions::fake();
+
+    DB::transaction(fn () => Exact::connection()->get('crm/Accounts'));
+
+    Exceptions::assertNothingReported();
+    expect(recoveryStoredRefresh())->toBe('new-refresh');
+})->skip(fn (): bool => ! method_exists(DatabaseTransactionRecord::class, 'addCallbackForRollback'), 'Rollback callbacks arrived in Laravel 12.10.');
+
+it('reports at once a pair that could not be kept when the transaction holding its write cannot be followed', function (): void {
+    recoverySpyStore()->onPut = fn (): bool => false;
+    recoverySeed();
+    recoveryFakeExact();
+    Exceptions::fake();
+    // As on a Laravel version without rollback callbacks: the transaction cannot be followed.
+    app()->instance('db.transactions', new class extends DatabaseTransactionsManager
+    {
+        public function callbackApplicableTransactions(): Collection
+        {
+            return new Collection;
+        }
+    });
+
+    DB::transaction(function (): void {
+        Exact::connection()->get('crm/Accounts');
+
+        Exceptions::assertReported(fn (ExactTransportException $exception): bool => str_contains($exception->getMessage(), 'until that transaction commits'));
+    });
 });

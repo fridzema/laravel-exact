@@ -211,6 +211,10 @@ final class TokenRefresher
             $this->abandon($picqer);
         }
 
+        if (! $kept) {
+            $this->recovery->reportIfRolledBack($this->connection);
+        }
+
         $this->refreshes++;
 
         ExactTokenRefreshed::dispatch($this->connection);

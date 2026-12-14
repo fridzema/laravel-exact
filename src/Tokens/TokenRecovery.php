@@ -143,14 +143,34 @@ final class TokenRecovery
             return;
         }
 
-        // Connection::afterCommit() follows the innermost transaction of any connection;
-        // only a commit of the token connection makes the write durable.
-        $manager = app()->bound('db.transactions') ? app('db.transactions') : null;
-        $transaction = $manager instanceof DatabaseTransactionsManager
-            ? $manager->callbackApplicableTransactions()->last(static fn (DatabaseTransactionRecord $record): bool => $record->connection === $connection->getName())
-            : null;
+        self::transactionOf($connection)?->addCallback($forget);
+    }
 
-        $transaction?->addCallback($forget);
+    /**
+     * A pair that could not be kept is durable only once its write commits. When that write
+     * joined an open transaction on the token connection, a rollback loses the pair, and
+     * the refresh token it replaced is already spent: that is reported when the rollback
+     * happens, or at once when the transaction cannot be followed.
+     */
+    public function reportIfRolledBack(string $name): void
+    {
+        $connection = $this->tokenConnection();
+
+        if ($connection === null || $connection->transactionLevel() === 0) {
+            return;
+        }
+
+        $database = $connection->getName();
+        $transaction = self::transactionOf($connection);
+
+        // Laravel 12.10 added rollback callbacks; before it, the rollback cannot be followed.
+        if ($transaction !== null && method_exists($transaction, 'addCallbackForRollback')) { // @phpstan-ignore function.alreadyNarrowedType (absent before Laravel 12.10)
+            $transaction->addCallbackForRollback(static fn () => report(new ExactTransportException("A token pair Exact issued for connection \"{$name}\" could not be kept, and the transaction on database connection \"{$database}\" that stored it rolled back; the refresh token it replaced is spent. Reconnection (exact:connect) may be required.")));
+
+            return;
+        }
+
+        report(new ExactTransportException("A token pair Exact issued for connection \"{$name}\" could not be kept and is stored inside an open transaction on database connection \"{$database}\": it is not durable until that transaction commits. Reconnection (exact:connect) may be required if it rolls back."));
     }
 
     /**
@@ -245,5 +265,19 @@ final class TokenRecovery
     private function tokenConnection(): ?Connection
     {
         return $this->tokens instanceof EloquentTokenRepository ? $this->tokens->databaseConnection() : null;
+    }
+
+    /**
+     * The innermost open transaction of $connection, or null when it cannot be followed.
+     * Connection::afterCommit() follows the innermost transaction of any connection; only
+     * a commit of the token connection makes a token write durable.
+     */
+    private static function transactionOf(Connection $connection): ?DatabaseTransactionRecord
+    {
+        $manager = app()->bound('db.transactions') ? app('db.transactions') : null;
+
+        return $manager instanceof DatabaseTransactionsManager
+            ? $manager->callbackApplicableTransactions()->last(static fn (DatabaseTransactionRecord $record): bool => $record->connection === $connection->getName())
+            : null;
     }
 }
