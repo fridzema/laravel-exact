@@ -34,7 +34,8 @@
         "phpstan/extension-installer": "^1.4",
         "phpstan/phpstan-deprecation-rules": "^2.0",
         "phpstan/phpstan-phpunit": "^2.0",
-        "phpstan/phpstan-strict-rules": "^2.0"
+        "phpstan/phpstan-strict-rules": "^2.0",
+        "predis/predis": "^3.8"
     },
     "autoload": {
         "psr-4": {
@@ -51,7 +52,8 @@
         "post-autoload-dump": "@composer run prepare",
         "prepare": "@php vendor/bin/testbench package:discover --ansi",
         "analyse": "vendor/bin/phpstan analyse",
-        "test": "vendor/bin/pest",
+        "test": "vendor/bin/pest --exclude-group=integration",
+        "test:integration": "vendor/bin/pest --group=integration",
         "test-coverage": "vendor/bin/pest --coverage",
         "format": "vendor/bin/pint",
         "mutate": "vendor/bin/pest --mutate --path=src --covered-only --parallel"

@@ -73,7 +73,65 @@ jobs:
         run: composer show -D
 
       - name: Execute tests
-        run: vendor/bin/pest --ci
+        run: composer test -- --ci
+
+  # The package against Redis, Postgres, worker processes and a fake Exact server. The
+  # services are always there, so a skipped or empty run fails.
+  integration:
+    name: Integration - Redis 7, Postgres 17, processes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: exact
+          POSTGRES_PASSWORD: exact
+          POSTGRES_DB: exact_it
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U exact -d exact_it"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: exact_it
+      DB_USERNAME: exact
+      DB_PASSWORD: exact
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: dom, curl, libxml, mbstring, zip, pcntl, posix, pdo, pdo_pgsql, pgsql, sqlite, pdo_sqlite, bcmath, intl, fileinfo
+          coverage: none
+
+      - name: Install dependencies
+        run: composer update --prefer-stable --prefer-dist --no-interaction
+
+      - name: Execute integration tests
+        run: composer test:integration -- --ci --fail-on-skipped --fail-on-empty-test-suite
 
   consumer-install:
     name: Install into a fresh Laravel app
