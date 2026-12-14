@@ -166,7 +166,11 @@ final class TokenRefresher
         $refreshToken = $picqer->getRefreshToken();
 
         if (! is_string($accessToken) || ! is_string($refreshToken)) {
-            return;
+            // Nothing can be stored, so the waiting request must not go out on it.
+            $this->replacing = null;
+            $this->clear($picqer);
+
+            throw new ExactTransportException("Exact connection \"{$this->connection}\" has no token pair to store after its refresh; the request was not sent.", 0, null, '', RequestOutcome::NotSent);
         }
 
         $tokens = new StoredTokens(
