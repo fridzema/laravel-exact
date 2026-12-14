@@ -10,7 +10,6 @@ use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
-use Picqer\Financials\Exact\Connection;
 
 beforeEach(function (): void {
     $this->originalZone = date_default_timezone_get();
@@ -47,8 +46,8 @@ it('reuses a token refreshed in a non-UTC application', function (): void {
     ]);
     app(TokenRepository::class)->store('default', new StoredTokens('old', 'old-refresh', CarbonImmutable::now()->addSeconds(5)));
 
-    Exact::connection()->call(fn (Connection $picqer): mixed => $picqer->get('crm/Accounts'));
-    Exact::connection()->call(fn (Connection $picqer): mixed => $picqer->get('crm/Accounts'));
+    Exact::connection()->get('crm/Accounts');
+    Exact::connection()->get('crm/Accounts');
 
     Http::assertSentCount(3); // one refresh, two reads
 });
