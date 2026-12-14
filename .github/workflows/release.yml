@@ -12,17 +12,27 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
+  # The full test matrix (and any other job in run-tests.yml) must pass before release.
+  tests:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/run-tests.yml
+
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    needs: [tests]
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
 
     env:
       VERSION: ${{ inputs.version }}

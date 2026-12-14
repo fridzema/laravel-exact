@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - '**.php'
+      - '**.php.stub'
       - '.github/workflows/run-tests.yml'
       - 'phpunit.xml.dist'
       - 'composer.json'
@@ -11,14 +12,22 @@ on:
   pull_request:
     paths:
       - '**.php'
+      - '**.php.stub'
       - '.github/workflows/run-tests.yml'
       - 'phpunit.xml.dist'
       - 'composer.json'
       - 'composer.lock'
+  workflow_call:
 
+permissions:
+  contents: read
+
+# Direct runs and runs called from the release workflow get separate groups: a called
+# run reports event_name as the caller's event (workflow_dispatch), so a release can
+# neither cancel nor be cancelled by a push or pull request run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: run-tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   test:
@@ -28,7 +37,7 @@ jobs:
       fail-fast: true
       matrix:
         os: [ubuntu-latest]
-        php: [8.5, 8.4, 8.3]
+        php: [8.6, 8.5, 8.4, 8.3]
         laravel: [13.*, 12.*]
         stability: [prefer-lowest, prefer-stable]
         include:
