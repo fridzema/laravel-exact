@@ -19,6 +19,7 @@ use Fridzema\Exact\Tokens\CredentialLock;
 use Fridzema\Exact\Tokens\TokenRefresher;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Generator;
+use InvalidArgumentException;
 use Picqer\Financials\Exact\Connection;
 use Picqer\Financials\Exact\Model;
 use Psr\Http\Message\RequestInterface;
@@ -76,6 +77,42 @@ final class ExactConnection
     }
 
     /**
+     * The page of a sales invoice or credit note in Exact's web app, for an "Open in Exact"
+     * link. Exact opens it for a person who is signed in and has access to the division.
+     *
+     * @param  string  $invoiceId  the InvoiceID (a GUID) of salesinvoice/SalesInvoices
+     *
+     * @throws ExactConfigurationException without a division
+     */
+    public function salesInvoiceUrl(string $invoiceId): string
+    {
+        if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $invoiceId) !== 1) {
+            throw new InvalidArgumentException('An Exact InvoiceID is a GUID.');
+        }
+
+        return $this->webUrl('SlsEntrySalesInvoice.aspx', ['EntryID' => $invoiceId]);
+    }
+
+    /**
+     * A page of Exact's web app in this division: {base_url}/docs/{page}?_Division_={division}.
+     *
+     * @param  string  $page  a page name such as SlsEntrySalesInvoice.aspx, without a path
+     * @param  array<string, scalar>  $query
+     *
+     * @throws ExactConfigurationException without a division
+     */
+    public function webUrl(string $page, array $query = []): string
+    {
+        if (preg_match('/^[A-Za-z0-9_]+\.aspx$/', $page) !== 1) {
+            throw new InvalidArgumentException("\"{$page}\" is not a page name of Exact's web app.");
+        }
+
+        $query = ['_Division_' => $this->divisionNumber(), ...$query];
+
+        return $this->config->baseUrl.'/docs/'.$page.'?'.http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+    }
+
+    /**
      * One page of a collection as a list of rows, or one entity as a row.
      *
      * @param  array<string, scalar>  $query  OData options such as $select and $filter
@@ -87,7 +124,7 @@ final class ExactConnection
     {
         $url = $this->url($path);
 
-        return $this->call(fn (Connection $picqer): array => self::rows($picqer->get($url, $query)));
+        return $this->call(fn (Connection $picqer): array => $this->rows($picqer->get($url, $query)));
     }
 
     /**
@@ -126,7 +163,7 @@ final class ExactConnection
 
             // One yield per row, so keys keep counting up across pages.
             foreach ($rows as $row) {
-                yield $row;
+                yield is_array($row) ? $this->trimCodes($row) : $row;
             }
         }
     }
@@ -141,7 +178,7 @@ final class ExactConnection
     {
         $url = $this->writePath($path);
 
-        return $this->call(fn (Connection $picqer): array => self::rows($picqer->post($url, self::json($body))));
+        return $this->call(fn (Connection $picqer): array => $this->rows($picqer->post($url, self::json($body))));
     }
 
     /**
@@ -154,7 +191,7 @@ final class ExactConnection
     {
         $url = $this->writePath($path);
 
-        return $this->call(fn (Connection $picqer): array => self::rows($picqer->put($url, self::json($body))));
+        return $this->call(fn (Connection $picqer): array => $this->rows($picqer->put($url, self::json($body))));
     }
 
     /**
@@ -473,9 +510,34 @@ final class ExactConnection
     /**
      * @return array<mixed>
      */
-    private static function rows(mixed $result): array
+    private function rows(mixed $result): array
     {
-        return is_array($result) ? $result : [];
+        return is_array($result) ? $this->trimCodes($result) : [];
+    }
+
+    /**
+     * Exact pads some codes with spaces up to their field width ("20 " for VAT code 20). With
+     * exact.trim_codes on (the default) the trailing spaces of every string in a field named
+     * Code or ending in Code are removed, in expanded rows too. Other text stays as it is.
+     *
+     * @param  array<mixed>  $row
+     * @return array<mixed>
+     */
+    private function trimCodes(array $row): array
+    {
+        if (config('exact.trim_codes', true) === false) {
+            return $row;
+        }
+
+        foreach ($row as $key => $value) {
+            if (is_array($value)) {
+                $row[$key] = $this->trimCodes($value);
+            } elseif (is_string($value) && is_string($key) && str_ends_with($key, 'Code')) {
+                $row[$key] = rtrim($value, ' ');
+            }
+        }
+
+        return $row;
     }
 
     /**
