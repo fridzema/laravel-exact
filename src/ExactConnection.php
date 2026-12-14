@@ -24,6 +24,7 @@ use Fridzema\Exact\Tokens\TokenRepository;
 use Generator;
 use GuzzleHttp\Psr7\Uri;
 use InvalidArgumentException;
+use LogicException;
 use Picqer\Financials\Exact\Connection;
 use Picqer\Financials\Exact\Model;
 use Psr\Http\Message\RequestInterface;
@@ -39,9 +40,15 @@ use Throwable;
  */
 final class ExactConnection
 {
-    private ?Connection $client = null;
+    /** The client consumers get from picqer(), call() and model(). */
+    private ?Connection $exposed = null;
 
-    private ?TokenRefresher $refresher = null;
+    private ?TokenRefresher $exposedRefresher = null;
+
+    /** The client of this class's own operations; consumers never receive it. */
+    private ?Connection $wrapper = null;
+
+    private ?TokenRefresher $wrapperRefresher = null;
 
     private readonly RequestContext $context;
 
@@ -133,7 +140,7 @@ final class ExactConnection
     {
         $url = $this->url($path);
 
-        return $this->call(fn (Connection $picqer): array => $this->rows($picqer->get($url, $query)));
+        return $this->run($this->wrapperClient(), fn (Connection $picqer): array => $this->rows($picqer->get($url, $query)));
     }
 
     /**
@@ -152,7 +159,7 @@ final class ExactConnection
         while ($url !== null) {
             $seen[$url] = true;
 
-            [$rows, $next] = $this->call(static function (Connection $picqer) use ($url, $query): array {
+            [$rows, $next] = $this->run($this->wrapperClient(), static function (Connection $picqer) use ($url, $query): array {
                 self::forgetNextLink($picqer);
                 $rows = $picqer->get($url, $query);
 
@@ -188,7 +195,11 @@ final class ExactConnection
     {
         $url = $this->writePath($path);
 
-        return $this->call(fn (Connection $picqer): array => $this->rows($picqer->post($url, self::json($body))));
+        return $this->run($this->wrapperClient(), function (Connection $picqer) use ($url, $body): array {
+            $picqer->setDivision($this->divisionNumber());
+
+            return $this->rows($picqer->post($url, self::json($body)));
+        });
     }
 
     /**
@@ -201,7 +212,11 @@ final class ExactConnection
     {
         $url = $this->writePath($path);
 
-        return $this->call(fn (Connection $picqer): array => $this->rows($picqer->put($url, self::json($body))));
+        return $this->run($this->wrapperClient(), function (Connection $picqer) use ($url, $body): array {
+            $picqer->setDivision($this->divisionNumber());
+
+            return $this->rows($picqer->put($url, self::json($body)));
+        });
     }
 
     /**
@@ -211,7 +226,11 @@ final class ExactConnection
     {
         $url = $this->writePath($path);
 
-        $this->call(fn (Connection $picqer): mixed => $picqer->delete($url));
+        $this->run($this->wrapperClient(), function (Connection $picqer) use ($url): mixed {
+            $picqer->setDivision($this->divisionNumber());
+
+            return $picqer->delete($url);
+        });
     }
 
     /**
@@ -238,8 +257,8 @@ final class ExactConnection
     {
         $this->divisionNumber();
 
-        $picqer = $this->client();
-        $this->refresher()->load($picqer);
+        $picqer = $this->exposedClient();
+        $this->refresherOf($picqer)->load($picqer);
 
         return $picqer;
     }
@@ -257,17 +276,28 @@ final class ExactConnection
      */
     public function call(callable $callback): mixed
     {
-        $picqer = null;
+        return $this->run($this->exposedClient(), $callback);
+    }
+
+    /**
+     * @template T
+     *
+     * @param  callable(Connection): T  $callback
+     * @return T
+     *
+     * @throws ExactException
+     */
+    private function run(Connection $picqer, callable $callback): mixed
+    {
         // A frame of its own, so a nested call cannot change what this one reports.
         $this->context->begin();
 
         try {
-            $picqer = $this->client();
-            $this->refresher()->load($picqer);
+            $this->refresherOf($picqer)->load($picqer);
 
             return $callback($picqer);
         } catch (Throwable $exception) {
-            if ($this->errors->isInvalidGrant($exception) && $picqer instanceof Connection) {
+            if ($this->errors->isInvalidGrant($exception)) {
                 $this->markRefusedTokenDisconnected($picqer->getRefreshToken());
             }
 
@@ -318,17 +348,18 @@ final class ExactConnection
      */
     public function refresh(bool $force = false): bool
     {
-        return $this->call(function (Connection $picqer) use ($force): bool {
-            $before = $this->refresher()->refreshes();
+        return $this->run($this->wrapperClient(), function (Connection $picqer) use ($force): bool {
+            $refresher = $this->refresherOf($picqer);
+            $before = $refresher->refreshes();
 
             if ($force) {
-                $this->refresher()->forceNextRefresh();
+                $refresher->forceNextRefresh();
                 $picqer->setTokenExpires(0);
             }
 
             $picqer->checkOrAcquireAccessToken();
 
-            return $this->refresher()->refreshes() > $before;
+            return $refresher->refreshes() > $before;
         });
     }
 
@@ -340,12 +371,47 @@ final class ExactConnection
         return $this->rateLimits->get($this->config->name, $this->divisionNumber());
     }
 
-    private function client(): Connection
+    private function exposedClient(): Connection
     {
-        if ($this->client instanceof Connection) {
-            return $this->client;
+        if ($this->exposed instanceof Connection) {
+            return $this->exposed;
         }
 
+        $this->exposedRefresher = $this->newRefresher();
+
+        return $this->exposed = $this->makeClient($this->exposedRefresher);
+    }
+
+    /**
+     * Each client has a refresher of its own, so the state of one credential acquisition
+     * (lock, the token it replaces) cannot leak into the other. They coordinate through
+     * the credential lock and the token store, like two workers.
+     */
+    private function wrapperClient(): Connection
+    {
+        if ($this->wrapper instanceof Connection) {
+            return $this->wrapper;
+        }
+
+        $this->wrapperRefresher = $this->newRefresher();
+
+        return $this->wrapper = $this->makeClient($this->wrapperRefresher);
+    }
+
+    private function refresherOf(Connection $picqer): TokenRefresher
+    {
+        $refresher = $picqer === $this->wrapper ? $this->wrapperRefresher : $this->exposedRefresher;
+
+        return $refresher ?? throw new LogicException('An Exact client has no token refresher.');
+    }
+
+    private function newRefresher(): TokenRefresher
+    {
+        return new TokenRefresher($this->config->name, $this->tokens, $this->context);
+    }
+
+    private function makeClient(TokenRefresher $refresher): Connection
+    {
         $client = new Connection;
         $client->setBaseUrl($this->config->baseUrl);
         $client->setExactClientId($this->config->clientId);
@@ -381,10 +447,10 @@ final class ExactConnection
                 }
             },
         ));
-        $this->refresher()->attach($client);
+        $refresher->attach($client);
 
-        // Tokens are loaded by call() and picqer() before every use.
-        return $this->client = $client;
+        // Tokens are loaded by run() and picqer() before every use.
+        return $client;
     }
 
     /**
@@ -450,11 +516,6 @@ final class ExactConnection
     private static function isTokenRequest(RequestInterface $request): bool
     {
         return self::endpointOf($request)?->kind === EndpointKind::Token;
-    }
-
-    private function refresher(): TokenRefresher
-    {
-        return $this->refresher ??= new TokenRefresher($this->config->name, $this->tokens, $this->context);
     }
 
     /**

@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
+use Fridzema\Exact\Exceptions\ExactException;
+use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Picqer\Financials\Exact\Account;
 use Picqer\Financials\Exact\Connection;
 
 const ISOLATION_API = 'https://start.exactonline.nl/api/v1';
@@ -155,4 +158,75 @@ it('treats an explicit default https port as the configured host', function (): 
     Exact::connection()->call(fn (Connection $picqer): mixed => $picqer->downloadFile('https://start.exactonline.nl/docs/SysAttachment.aspx?_Division_=1'));
 
     Http::assertSentCount(1);
+});
+
+describe('wrapper writes stay in the connection division', function (): void {
+    $guid = "crm/Accounts(guid'11111111-1111-1111-1111-111111111111')";
+
+    $writes = [
+        'post' => fn () => Exact::connection()->post('crm/Accounts', ['Name' => 'Example']),
+        'put' => fn () => Exact::connection()->put($guid, ['Name' => 'Example']),
+        'delete' => fn () => Exact::connection()->delete($guid),
+        'beta post' => fn () => Exact::connection()->post('beta/{division}/crm/Accounts', ['Name' => 'Example']),
+    ];
+
+    $redirects = [
+        'picqer()' => fn () => Exact::connection()->picqer()->setDivision(2),
+        'call()' => fn () => Exact::connection()->call(fn (Connection $picqer) => $picqer->setDivision(2)),
+        'model()' => fn () => Exact::connection()->model(Account::class)->connection()->setDivision(2),
+    ];
+
+    foreach ([[], [1, 2]] as $allowed) {
+        foreach ($redirects as $redirect => $mutate) {
+            foreach ($writes as $write => $send) {
+                it('keeps '.$write.' in division 1 after '.$redirect.' moved the exposed client, allowed '.json_encode($allowed), function () use ($allowed, $mutate, $send): void {
+                    config()->set('exact.connections.default.allowed_divisions', $allowed);
+                    Http::fake(['*' => Http::response(['d' => ['results' => []]])]);
+
+                    $mutate();
+                    $send();
+
+                    Http::assertSent(fn (Request $request): bool => preg_match('#/api/v1/(beta/)?1/crm/Accounts#', $request->url()) === 1);
+                });
+            }
+        }
+    }
+
+    it('keeps reads on the wrapper client in their own division', function (): void {
+        config()->set('exact.connections.default.allowed_divisions', []);
+        Http::fake(['*' => Http::response(['d' => ['results' => []]])]);
+
+        Exact::connection()->picqer()->setDivision(2);
+        Exact::connection()->get('crm/Accounts');
+
+        Http::assertSent(fn (Request $request): bool => str_contains($request->url(), '/api/v1/1/crm/Accounts'));
+    });
+
+    it('reports a stale replacement on the wrapper client and leaves the exposed client without the late pair', function (): void {
+        app(TokenRepository::class)->store('default', new StoredTokens('old-access', 'old-refresh', CarbonImmutable::now()->addSeconds(5)));
+        $exposed = Exact::connection()->picqer();
+
+        Http::fake([
+            'https://start.exactonline.nl/api/oauth2/token' => function () {
+                // A reconnect stores its pair while the replacement is on its way.
+                app(TokenRepository::class)->store('default', new StoredTokens('late-access', 'late-refresh', CarbonImmutable::now()->addMinutes(10)));
+
+                return Http::response(['access_token' => 'fresh-access', 'refresh_token' => 'fresh-refresh', 'expires_in' => '600']);
+            },
+            '*' => Http::response(['d' => ['results' => []]]),
+        ]);
+
+        $outcome = null;
+
+        try {
+            Exact::connection()->post('crm/Accounts', ['Name' => 'Example']);
+        } catch (ExactException $exception) {
+            $outcome = $exception->outcome();
+        }
+
+        expect($outcome)->toBe(RequestOutcome::NotSent);
+        Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), '/crm/Accounts'));
+        expect($exposed->getAccessToken())->not->toBe('late-access')
+            ->and(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('late-refresh');
+    });
 });
