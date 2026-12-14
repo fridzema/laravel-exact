@@ -3,12 +3,15 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Fridzema\Exact\Events\ExactRateLimited;
+use Fridzema\Exact\Exceptions\ExactRateLimitedException;
 use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Jobs\Middleware\RespectExactRateLimits;
 use Fridzema\Exact\RateLimits\RateLimitStore;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Picqer\Financials\Exact\Connection;
 
@@ -144,4 +147,36 @@ it('still returns the answer when the rate limits cannot be stored', function ()
     Http::fake(['*' => Http::response(['d' => ['results' => [['ID' => 'a']]]], 200, limitHeaders(5, CarbonImmutable::now()->addSeconds(30)))]);
 
     expect(Exact::connection()->get('crm/Accounts'))->toBe([['ID' => 'a']]);
+});
+
+it('attributes a rate-limited request to the division it was sent to', function (): void {
+    Event::fake([ExactRateLimited::class]);
+    Http::fakeSequence()->push('', 429)->push('', 429);
+
+    $connection = Exact::connection();
+
+    foreach (['current/Me', 'https://start.exactonline.nl/api/v1/2/crm/Accounts'] as $path) {
+        try {
+            $connection->call(fn (Connection $picqer): mixed => $picqer->get($path));
+        } catch (ExactRateLimitedException) {
+        }
+    }
+
+    $divisions = [];
+    Event::assertDispatched(ExactRateLimited::class, function (ExactRateLimited $event) use (&$divisions): bool {
+        $divisions[] = $event->division;
+
+        return true;
+    });
+
+    expect($divisions)->toBe([null, 2]);
+});
+
+it('records no counters for a request without a division', function (): void {
+    $now = CarbonImmutable::now()->startOfSecond();
+    Http::fakeSequence()->push(['d' => []], 200, limitHeaders(59, $now->addSeconds(50)));
+
+    Exact::connection()->call(fn (Connection $picqer): mixed => $picqer->get('current/Me'));
+
+    expect(Exact::connection()->rateLimits()->minutelyRemaining)->toBeNull();
 });

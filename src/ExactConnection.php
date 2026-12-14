@@ -310,7 +310,10 @@ final class ExactConnection
             $translated = $this->errors->translate($exception, $this->config->name, $this->context);
 
             if ($translated instanceof ExactRateLimitedException) {
-                ExactRateLimited::dispatch($this->config->name, $this->division, $translated->retryAt, $translated->limit);
+                $request = $this->errors->failedRequest($exception);
+                $division = $request instanceof RequestInterface ? Endpoint::tryParse($request->getUri())?->division : null;
+
+                ExactRateLimited::dispatch($this->config->name, $division, $translated->retryAt, $translated->limit);
             }
 
             throw $translated;
@@ -433,7 +436,8 @@ final class ExactConnection
 
         $client->setClient($this->clients->make(
             function (ResponseInterface $response, RequestInterface $request): void {
-                $division = self::endpointOf($request)->division ?? $this->division;
+                // Only the division the request was sent to: a request without one has no counters.
+                $division = Endpoint::tryParse($request->getUri())?->division;
 
                 if (is_int($division)) {
                     // Best effort: a cache outage must not turn a successful call into an error.
@@ -509,21 +513,9 @@ final class ExactConnection
             && $uri->getPort() === $base->getPort();
     }
 
-    /**
-     * What a request is, or null when it cannot be told: such a request is nothing special.
-     */
-    private static function endpointOf(RequestInterface $request): ?Endpoint
-    {
-        try {
-            return Endpoint::parse($request->getUri());
-        } catch (ExactConfigurationException) {
-            return null;
-        }
-    }
-
     private static function isTokenRequest(RequestInterface $request): bool
     {
-        return self::endpointOf($request)?->kind === EndpointKind::Token;
+        return Endpoint::tryParse($request->getUri())?->kind === EndpointKind::Token;
     }
 
     /**

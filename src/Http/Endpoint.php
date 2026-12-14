@@ -74,6 +74,18 @@ final readonly class Endpoint
     }
 
     /**
+     * What an address is, or null when it is refused.
+     */
+    public static function tryParse(UriInterface $uri): ?self
+    {
+        try {
+            return self::parse($uri);
+        } catch (ExactConfigurationException) {
+            return null;
+        }
+    }
+
+    /**
      * A division in the path and one in the query must be the same.
      */
     private static function consistent(EndpointKind $kind, int $division, UriInterface $uri): self

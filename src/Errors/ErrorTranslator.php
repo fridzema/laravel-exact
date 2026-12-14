@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Fridzema\Exact\Errors;
 
 use Carbon\CarbonImmutable;
-use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Exceptions\ExactException;
 use Fridzema\Exact\Exceptions\ExactNotConnectedException;
 use Fridzema\Exact\Exceptions\ExactRateLimitedException;
@@ -251,11 +250,17 @@ final class ErrorTranslator
 
     private static function isTokenRequest(RequestInterface $request): bool
     {
-        try {
-            return Endpoint::parse($request->getUri())->kind === EndpointKind::Token;
-        } catch (ExactConfigurationException) {
-            return false;
-        }
+        return Endpoint::tryParse($request->getUri())?->kind === EndpointKind::Token;
+    }
+
+    /**
+     * The request of the first HTTP error in the chain: the one Exact answered.
+     */
+    public function failedRequest(Throwable $exception): ?RequestInterface
+    {
+        $request = self::find($exception, RequestException::class);
+
+        return $request instanceof RequestException ? $request->getRequest() : null;
     }
 
     /**
