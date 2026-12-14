@@ -6,8 +6,7 @@ namespace Fridzema\Exact\Http\Controllers;
 
 use Fridzema\Exact\ConnectionConfig;
 use Fridzema\Exact\Events\ExactConnected;
-use Fridzema\Exact\Exceptions\ExactRejectedException;
-use Fridzema\Exact\Exceptions\ExactTransportException;
+use Fridzema\Exact\Exceptions\ExactException;
 use Fridzema\Exact\OAuth\Authorizer;
 use Fridzema\Exact\OAuth\OAuthState;
 use Fridzema\Exact\Tokens\CredentialLock;
@@ -65,7 +64,7 @@ final class CallbackController
 
                 return true;
             });
-        } catch (ExactRejectedException|ExactTransportException $exception) {
+        } catch (ExactException $exception) {
             return self::text($exception->getMessage(), 502);
         }
 

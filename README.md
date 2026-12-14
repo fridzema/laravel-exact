@@ -218,6 +218,7 @@ The manager is bound as a scoped instance: each request and each queued job star
 - Use `allowed_divisions` to keep a test environment away from production administrations. Every request is checked just before it leaves, whoever built it: `get`/`post`/`put`/`delete`, `lazy()` and its next-page links, picqer models, the raw picqer connection after `setDivision()`, and picqer's XML and file downloads (by their `_Division_` parameter). With a non-empty list or `require_allowed_divisions`, an address that names no division is refused, except `current/` and `system/Users`, which belong to the user. Set `require_allowed_divisions` to make an empty list refuse every division, so a missing setting cannot open every administration.
 - Requests only go to the connection's own Exact host, and redirects are never followed, so the token cannot leave for another address.
 
+- The OAuth code exchange does not fire Laravel's `ResponseReceived` event, so Telescope and similar listeners do not record the token pair. `RequestSending` listeners still see the token request body (code and client secret): do not log request bodies for the token endpoint.
 Report security issues as described in [SECURITY.md](SECURITY.md).
 
 ## Develop the package

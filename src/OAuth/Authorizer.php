@@ -6,12 +6,15 @@ namespace Fridzema\Exact\OAuth;
 
 use Carbon\CarbonImmutable;
 use Fridzema\Exact\ConnectionConfig;
+use Fridzema\Exact\Exceptions\ExactException;
 use Fridzema\Exact\Exceptions\ExactRejectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
+use Fridzema\Exact\Http\PicqerClientFactory;
 use Fridzema\Exact\Tokens\StoredTokens;
-use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Http\Client\Response;
-use Illuminate\Support\Facades\Http;
+use GuzzleHttp\Client;
+use GuzzleHttp\Exception\GuzzleException;
+use Psr\Http\Message\ResponseInterface;
+use Throwable;
 
 /**
  * The two OAuth steps of connecting: the address where the Exact user approves the app,
@@ -19,6 +22,8 @@ use Illuminate\Support\Facades\Http;
  */
 final class Authorizer
 {
+    public function __construct(private readonly PicqerClientFactory $clients) {}
+
     public function url(ConnectionConfig $config, string $state): string
     {
         return $config->baseUrl.'/api/oauth2/auth?'.http_build_query([
@@ -35,30 +40,43 @@ final class Authorizer
      */
     public function exchange(ConnectionConfig $config, string $code): StoredTokens
     {
+        // The package's own client, not Http::post(): that would fire ResponseReceived with
+        // the token pair in it, which Telescope and similar listeners record.
+        $client = $this->clients->make(
+            static function (): void {},
+            null,
+            config('exact.sequential_requests', true) === false ? null : $config->sequenceKey(),
+        );
+
         try {
-            $response = Http::asForm()
-                ->acceptJson()
-                ->withoutRedirecting()
-                ->timeout(self::timeout())
-                ->post($config->baseUrl.'/api/oauth2/token', [
-                    'grant_type' => 'authorization_code',
-                    'code' => $code,
-                    'redirect_uri' => $config->redirectUri,
-                    'client_id' => $config->clientId,
-                    'client_secret' => $config->clientSecret,
-                ]);
-        } catch (ConnectionException $exception) {
-            throw new ExactTransportException('Exact could not be reached.', 0, $exception);
+            $response = self::post($client, $config, $code);
+        } catch (Throwable $exception) {
+            // Raised by the client's own middleware: the request was refused or the answer was unusable.
+            if ($exception instanceof ExactTransportException) {
+                $status = $exception->getCode();
+
+                // Never quote or chain this: it may hold half a token pair.
+                throw $status >= 200 && $status < 300
+                    ? new ExactTransportException('Exact answered without a token pair.', $status)
+                    : $exception;
+            }
+
+            if ($exception instanceof ExactException) {
+                throw $exception;
+            }
+
+            // Guzzle's message can carry the request address and body, so it is not chained.
+            throw new ExactTransportException('Exact could not be reached.');
         }
 
-        $status = $response->status();
-        $accessToken = $response->json('access_token');
-        $refreshToken = $response->json('refresh_token');
+        $status = $response->getStatusCode();
+        $data = json_decode((string) $response->getBody(), true);
+        $data = is_array($data) ? $data : [];
 
-        if ($response->failed()) {
-            $error = self::oauthError($response);
+        if ($status < 200 || $status >= 300) {
+            $error = self::oauthError($data);
 
-            if ($response->serverError()) {
+            if ($status >= 500) {
                 throw new ExactTransportException(
                     $error === null ? "Exact failed with HTTP {$status}." : "Exact failed with HTTP {$status}: {$error}",
                     $status,
@@ -74,10 +92,11 @@ final class Authorizer
             );
         }
 
-        $lifetime = self::lifetime($response->json('expires_in'));
+        $accessToken = $data['access_token'] ?? null;
+        $refreshToken = $data['refresh_token'] ?? null;
+        $lifetime = self::lifetime($data['expires_in'] ?? null);
 
-        if (! $response->successful()
-            || ! is_string($accessToken) || $accessToken === ''
+        if (! is_string($accessToken) || $accessToken === ''
             || ! is_string($refreshToken) || $refreshToken === ''
             || $lifetime === null) {
             // Never quote this answer: it may hold half a token pair.
@@ -91,6 +110,24 @@ final class Authorizer
         );
     }
 
+    /**
+     * @throws GuzzleException when Exact cannot be reached
+     */
+    private static function post(Client $client, ConnectionConfig $config, string $code): ResponseInterface
+    {
+        return $client->post($config->baseUrl.'/api/oauth2/token', [
+            'form_params' => [
+                'grant_type' => 'authorization_code',
+                'code' => $code,
+                'redirect_uri' => $config->redirectUri,
+                'client_id' => $config->clientId,
+                'client_secret' => $config->clientSecret,
+            ],
+            'http_errors' => false,
+            'headers' => ['Accept' => 'application/json'],
+        ]);
+    }
+
     private static function lifetime(mixed $value): ?int
     {
         if (is_string($value) && preg_match('/^\d+$/', $value) === 1) {
@@ -102,11 +139,13 @@ final class Authorizer
 
     /**
      * Exact's own OAuth error, never the raw answer.
+     *
+     * @param  array<array-key, mixed>  $data
      */
-    private static function oauthError(Response $response): ?string
+    private static function oauthError(array $data): ?string
     {
         foreach (['error_description', 'error'] as $key) {
-            $value = $response->json($key);
+            $value = $data[$key] ?? null;
 
             if (is_string($value) && trim($value) !== '') {
                 return trim($value);
@@ -114,12 +153,5 @@ final class Authorizer
         }
 
         return null;
-    }
-
-    public static function timeout(): int
-    {
-        $timeout = config('exact.timeout');
-
-        return is_int($timeout) ? $timeout : 30;
     }
 }

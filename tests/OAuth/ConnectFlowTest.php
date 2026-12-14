@@ -6,10 +6,18 @@ use Fridzema\Exact\Events\ExactConnected;
 use Fridzema\Exact\ExactRoutes;
 use Fridzema\Exact\OAuth\OAuthState;
 use Fridzema\Exact\Support\ExactCache;
+use Fridzema\Exact\Tests\Support\FailingLockStore;
 use Fridzema\Exact\Tokens\TokenRepository;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Psr7\Request as PsrRequest;
+use Illuminate\Cache\ArrayLock;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Cache\Repository;
 use Illuminate\Foundation\Auth\User;
+use Illuminate\Http\Client\Events\ResponseReceived;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
@@ -242,4 +250,107 @@ it('fails the connect command when credentials are missing', function (): void {
     $this->artisan('exact:connect')
         ->expectsOutputToContain('needs client_id, client_secret and redirect_uri')
         ->assertFailed();
+});
+
+/**
+ * @return array{string, string} the callback address and the secrets that must never leak
+ */
+function connectLeakState(): array
+{
+    $state = app(OAuthState::class)->issue('default');
+
+    return ["/exact/callback/default?code=secret-code&state={$state}", ['secret-code', 'client-secret', 'new-access', 'new-refresh']];
+}
+
+function connectAssertSanitized(mixed $response, array $secrets): void
+{
+    expect(app(TokenRepository::class)->get('default'))->toBeNull();
+
+    $response->assertStatus(502);
+    $haystack = (string) $response->getContent();
+
+    for ($exception = $response->exception; $exception !== null; $exception = $exception->getPrevious()) {
+        $haystack .= $exception->getMessage();
+    }
+
+    foreach ($secrets as $secret) {
+        expect($haystack)->not->toContain($secret);
+    }
+}
+
+it('does not fire ResponseReceived for the token exchange', function (): void {
+    $seen = false;
+    Event::listen(ResponseReceived::class, function () use (&$seen): void {
+        $seen = true;
+    });
+    fakeTokenEndpoint();
+    [$url] = connectLeakState();
+
+    $this->get($url)->assertOk();
+
+    expect($seen)->toBeFalse()
+        ->and(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('new-refresh');
+    Http::assertSentCount(1);
+});
+
+it('answers a sanitized 502 when the token endpoint cannot be reached', function (): void {
+    Http::fake(fn () => throw new ConnectException('cURL error 28: https://x/token?code=secret-code client_secret=client-secret', new PsrRequest('POST', 'https://x/token')));
+    [$url, $secrets] = connectLeakState();
+
+    connectAssertSanitized($this->get($url), $secrets);
+});
+
+function connectUseRequestLockFailure(): void
+{
+    // Only the request turn fails; the credential lock around the exchange still works.
+    Cache::extend('connect-failing', static fn (): Repository => new Repository(new class extends ArrayStore
+    {
+        /**
+         * @param  string  $name
+         * @param  int  $seconds
+         * @param  string|null  $owner
+         */
+        public function lock($name, $seconds = 0, $owner = null): ArrayLock
+        {
+            return str_starts_with($name, 'exact:request:')
+                ? (new FailingLockStore)->lock($name, $seconds, $owner)
+                : parent::lock($name, $seconds, $owner);
+        }
+    }));
+    config()->set('cache.stores.connect-failing', ['driver' => 'connect-failing']);
+    config()->set('exact.lock_store', 'connect-failing');
+}
+
+it('answers a sanitized 502 when the request lock is unavailable', function (): void {
+    connectUseRequestLockFailure();
+    fakeTokenEndpoint();
+    [$url, $secrets] = connectLeakState();
+
+    connectAssertSanitized($this->get($url), $secrets);
+    Http::assertNothingSent();
+});
+
+it('still exchanges the code when sequential requests are off', function (): void {
+    connectUseRequestLockFailure();
+    config()->set('exact.sequential_requests', false);
+    fakeTokenEndpoint();
+    [$url] = connectLeakState();
+
+    $this->get($url)->assertOk();
+
+    expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('new-refresh');
+});
+
+it('answers a sanitized 502 for a rejected status', function (): void {
+    Http::fake(['*' => Http::response(['error' => 'invalid_grant', 'access_token' => 'new-access'], 400)]);
+    [$url, $secrets] = connectLeakState();
+
+    connectAssertSanitized($this->get($url), $secrets);
+});
+
+it('answers a sanitized 502 for a malformed success body', function (): void {
+    Http::fake(['*' => Http::response(['access_token' => 'new-access', 'refresh_token' => 'new-refresh'])]);
+    [$url, $secrets] = connectLeakState();
+
+    connectAssertSanitized($this->get($url), $secrets);
 });
