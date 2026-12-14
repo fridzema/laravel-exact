@@ -228,6 +228,57 @@ it('keeps the pair when the recovery is rolled back too', function (): void {
         ->and(ExactCache::store()->get(recoveryKey('old-refresh')))->toBeNull();
 });
 
+it('recovers a chain of pairs when a recovered pair was refreshed again and rolled back', function (): void {
+    recoverySeed();
+    // The first pair expires at once, as if ten minutes passed before the next call.
+    Http::fake([
+        'https://start.exactonline.nl/api/oauth2/token' => Http::sequence()
+            ->push(['access_token' => 'new-access', 'refresh_token' => 'new-refresh', 'expires_in' => '5'])
+            ->push(['access_token' => 'newer-access', 'refresh_token' => 'newer-refresh', 'expires_in' => '600'])
+            ->push(['error' => 'invalid_grant', 'error_description' => 'spent'], 400),
+        'https://start.exactonline.nl/api/v1/1/crm/Accounts*' => Http::response(['d' => ['results' => []]]),
+    ]);
+
+    recoveryRolledBack(fn () => Exact::connection()->get('crm/Accounts'));
+    // Recovers new, refreshes it with new-refresh, and is rolled back again.
+    recoveryRolledBack(fn () => Exact::connection()->get('crm/Accounts'));
+
+    expect(recoveryStoredRefresh())->toBe('old-refresh')
+        ->and(recoveryTokenRequests())->toBe(2);
+
+    Exact::connection()->get('crm/Accounts');
+
+    expect(recoveryAccountsBearers())->toBe(['Bearer new-access', 'Bearer newer-access', 'Bearer newer-access'])
+        ->and(recoveryTokenRequests())->toBe(2)
+        ->and(recoveryStoredRefresh())->toBe('newer-refresh')
+        ->and(app(TokenRepository::class)->get('default')?->isDisconnected())->toBeFalse()
+        ->and(ExactCache::store()->get(recoveryKey('old-refresh')))->toBeNull()
+        ->and(ExactCache::store()->get(recoveryKey('new-refresh')))->toBeNull();
+});
+
+it('stops before a spent token when more pairs are kept than one call stores', function (): void {
+    recoverySeed('p0-refresh');
+    $recovery = new TokenRecovery(app(TokenRepository::class));
+    // Each kept pair but the last was refreshed again, so its access token has expired.
+    foreach (range(1, 11) as $hop) {
+        $recovery->remember('default', 'p'.($hop - 1).'-refresh', new StoredTokens("p{$hop}-access", "p{$hop}-refresh", CarbonImmutable::now()->addSeconds($hop === 11 ? 600 : -60)));
+    }
+    recoveryFakeExact();
+
+    $thrown = recoveryCaught(fn () => Exact::connection()->get('crm/Accounts'));
+
+    expect($thrown)->toBeInstanceOf(ExactTransportException::class)
+        ->and($thrown->outcome())->toBe(RequestOutcome::NotSent)
+        ->and(recoveryStoredRefresh())->toBe('p10-refresh');
+    Http::assertNothingSent();
+
+    Exact::connection()->get('crm/Accounts');
+
+    expect(recoveryAccountsBearers())->toBe(['Bearer p11-access'])
+        ->and(recoveryTokenRequests())->toBe(0)
+        ->and(recoveryStoredRefresh())->toBe('p11-refresh');
+});
+
 it('keeps the pair until the transaction on the token connection commits', function (): void {
     recoverySeed();
     recoveryFakeExact();
@@ -336,6 +387,16 @@ it('drops the kept pair on exact:disconnect', function (): void {
 
     expect(ExactCache::store()->get(recoveryKey('old-refresh')))->toBeNull()
         ->and(app(TokenRepository::class)->get('default'))->toBeNull();
+});
+
+it('disconnects a connection whose tokens no longer decrypt', function (): void {
+    recoverySeed();
+    // As after an APP_KEY change: the stored values no longer decrypt.
+    DB::table('exact_connections')->where('name', 'default')->update(['refresh_token' => 'not-a-payload', 'access_token' => 'not-a-payload']);
+
+    $this->artisan('exact:disconnect', ['--force' => true])->assertSuccessful();
+
+    expect(DB::table('exact_connections')->where('name', 'default')->exists())->toBeFalse();
 });
 
 it('keeps a newer entry when a delayed refresh writes and cleans up its own generation', function (): void {

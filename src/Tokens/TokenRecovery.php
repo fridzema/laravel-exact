@@ -37,6 +37,9 @@ final class TokenRecovery
 {
     private const int DAYS = 30;
 
+    /** The most kept pairs one call stores in a row; the next call goes on from there. */
+    private const int MAX_HOPS = 10;
+
     public function __construct(private readonly TokenRepository $tokens) {}
 
     /**
@@ -76,12 +79,15 @@ final class TokenRecovery
     }
 
     /**
-     * Store the pair kept for a refresh of $current, if there is one, over $current only.
+     * Store the pair kept for a refresh of $current, if there is one, over $current only,
+     * then the pair kept for a refresh of that pair, and so on: a rolled-back call can
+     * recover a pair and refresh it again, so each kept pair may itself have been spent.
      * Runs under the credential lock.
      *
      * @throws ExactNotConnectedException when the record was disconnected meanwhile
-     * @throws ExactTransportException when the kept pair cannot be read or stored, or the
-     *                                 record was connected again meanwhile; nothing was sent
+     * @throws ExactTransportException when a kept pair cannot be read or stored, the record
+     *                                 was connected again meanwhile, or more pairs are kept
+     *                                 than one call stores; nothing was sent
      */
     public function recover(string $name, StoredTokens $current): void
     {
@@ -91,22 +97,33 @@ final class TokenRecovery
 
         $expected = $current->refreshToken;
         $this->importLegacy($name, $expected);
-        $entry = self::decode($this->read($name, self::key($name, $expected)), 'expected');
 
-        if ($entry === null || ! hash_equals($entry['expected'], $expected)) {
-            return;
-        }
+        for ($hops = 0; ; $hops++) {
+            $entry = self::decode($this->read($name, self::key($name, $expected)), 'expected');
 
-        try {
-            $stored = TokenWriter::replace($this->tokens, $name, $expected, $entry['pair']);
-        } catch (Throwable $failure) {
-            throw new ExactTransportException("A token pair kept for Exact connection \"{$name}\" could not be stored; the request was not sent. It stays kept and will be stored on the next call.", 0, $failure, '', RequestOutcome::NotSent);
-        }
+            if ($entry === null || ! hash_equals($entry['expected'], $expected)) {
+                return;
+            }
 
-        $this->forget($name, $expected);
+            // The stored refresh token is spent while a pair is kept for it: the call stops
+            // here rather than refresh with it. The pairs stored so far stay stored.
+            if ($hops === self::MAX_HOPS) {
+                throw new ExactTransportException("More token pairs are kept for Exact connection \"{$name}\" than one call stores; the request was not sent. The next call stores the rest.", 0, null, '', RequestOutcome::NotSent);
+            }
 
-        if (! $stored) {
-            throw self::superseded($this->tokens, $name);
+            try {
+                $stored = TokenWriter::replace($this->tokens, $name, $expected, $entry['pair']);
+            } catch (Throwable $failure) {
+                throw new ExactTransportException("A token pair kept for Exact connection \"{$name}\" could not be stored; the request was not sent. It stays kept and will be stored on the next call.", 0, $failure, '', RequestOutcome::NotSent);
+            }
+
+            $this->forget($name, $expected);
+
+            if (! $stored) {
+                throw self::superseded($this->tokens, $name);
+            }
+
+            $expected = $entry['pair']->refreshToken;
         }
     }
 
