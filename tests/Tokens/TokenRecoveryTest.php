@@ -11,6 +11,7 @@ use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Models\ExactConnectionRecord;
 use Fridzema\Exact\OAuth\OAuthState;
 use Fridzema\Exact\Support\ExactCache;
+use Fridzema\Exact\Tests\Support\CommitThenFailRepository;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRecovery;
 use Fridzema\Exact\Tokens\TokenRepository;
@@ -449,6 +450,23 @@ it('keeps the reconnect and sends nothing when the pair is replaced during recov
 
     expect(recoveryAccountsBearers())->toBe(['Bearer new-access', 'Bearer reconnected-access'])
         ->and(recoveryTokenRequests())->toBe(1);
+});
+
+it('goes on from a kept pair that a retried write finds already stored', function (): void {
+    recoverySeed();
+    recoveryFakeExact();
+    $repository = new CommitThenFailRepository(app(TokenRepository::class));
+    app()->instance(TokenRepository::class, $repository);
+    app()->forgetScopedInstances();
+    (new TokenRecovery($repository))->remember('default', 'old-refresh', new StoredTokens('new-access', 'new-refresh', CarbonImmutable::now()->addSeconds(600)));
+
+    Exact::connection()->get('crm/Accounts');
+
+    expect($repository->replaces)->toBe(2)
+        ->and(recoveryAccountsBearers())->toBe(['Bearer new-access'])
+        ->and(recoveryTokenRequests())->toBe(0)
+        ->and(recoveryStoredRefresh())->toBe('new-refresh')
+        ->and(ExactCache::store()->get(recoveryKey('old-refresh')))->toBeNull();
 });
 
 it('imports a pair kept by an earlier version once', function (): void {

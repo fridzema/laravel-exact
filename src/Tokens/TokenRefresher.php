@@ -207,7 +207,7 @@ final class TokenRefresher
         // Kept until the write commits; after a refusal the stored pair is another one.
         $this->recovery->forget($this->connection, $expected);
 
-        if (! $stored) {
+        if (! $stored && ! TokenRecovery::holds($this->tokens, $this->connection, $tokens)) {
             $this->abandon($picqer);
         }
 

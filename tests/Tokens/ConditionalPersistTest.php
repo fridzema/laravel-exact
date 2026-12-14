@@ -10,6 +10,7 @@ use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Support\ExactCache;
+use Fridzema\Exact\Tests\Support\CommitThenFailRepository;
 use Fridzema\Exact\Tokens\ConditionalTokenRepository;
 use Fridzema\Exact\Tokens\EloquentTokenRepository;
 use Fridzema\Exact\Tokens\InMemoryTokenRepository;
@@ -167,6 +168,21 @@ it('stores a refreshed pair over the pair it replaced', function (string $reposi
 
     expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('new-refresh')
         ->and(app(TokenRepository::class)->get('default')?->refreshedAt)->not->toBeNull();
+    Http::assertSent(fn (Request $request): bool => str_contains($request->url(), 'salesinvoice/SalesInvoices')
+        && $request->hasHeader('Authorization', 'Bearer new-access'));
+    Event::assertDispatched(ExactTokenRefreshed::class);
+})->with('conditional persist repositories');
+
+it('sends with a refreshed pair that a retried write finds already stored', function (string $repository): void {
+    conditionalPersistRefresh($repository, 'none');
+    $repository = new CommitThenFailRepository(app(TokenRepository::class));
+    app()->instance(TokenRepository::class, $repository);
+    app()->forgetScopedInstances();
+
+    expect(Exact::connection()->post('salesinvoice/SalesInvoices', ['Journal' => '70']))->toBe(['InvoiceID' => 'created']);
+
+    expect($repository->replaces)->toBe(2)
+        ->and(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('new-refresh');
     Http::assertSent(fn (Request $request): bool => str_contains($request->url(), 'salesinvoice/SalesInvoices')
         && $request->hasHeader('Authorization', 'Bearer new-access'));
     Event::assertDispatched(ExactTokenRefreshed::class);

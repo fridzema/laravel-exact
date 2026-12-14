@@ -119,7 +119,7 @@ final class TokenRecovery
 
             $this->forget($name, $expected);
 
-            if (! $stored) {
+            if (! $stored && ! self::holds($this->tokens, $name, $entry['pair'])) {
                 throw self::superseded($this->tokens, $name);
             }
 
@@ -171,6 +171,17 @@ final class TokenRecovery
         }
 
         report(new ExactTransportException("A token pair Exact issued for connection \"{$name}\" could not be kept and is stored inside an open transaction on database connection \"{$database}\": it is not durable until that transaction commits. Reconnection (exact:connect) may be required if it rolls back."));
+    }
+
+    /**
+     * Whether a refused replacement finds $pair itself stored: an earlier attempt of the
+     * same write committed and then failed, or another process stored the same pair.
+     */
+    public static function holds(TokenRepository $tokens, string $name, StoredTokens $pair): bool
+    {
+        $current = rescue(static fn (): ?StoredTokens => $tokens->get($name), null, false);
+
+        return $current instanceof StoredTokens && ! $current->isDisconnected() && hash_equals($current->refreshToken, $pair->refreshToken);
     }
 
     /**
