@@ -102,7 +102,7 @@ final class ExactConnection
      */
     public function salesInvoiceUrl(string $invoiceId): string
     {
-        if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $invoiceId) !== 1) {
+        if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i', $invoiceId) !== 1) {
             throw new InvalidArgumentException('An Exact InvoiceID is a GUID.');
         }
 
@@ -119,8 +119,14 @@ final class ExactConnection
      */
     public function webUrl(string $page, array $query = []): string
     {
-        if (preg_match('/^[A-Za-z0-9_]+\.aspx$/', $page) !== 1) {
+        if (preg_match('/^[A-Za-z0-9_]+\.aspx\z/', $page) !== 1) {
             throw new InvalidArgumentException("\"{$page}\" is not a page name of Exact's web app.");
+        }
+
+        foreach (array_keys($query) as $key) {
+            if (strcasecmp($key, '_Division_') === 0) {
+                throw new InvalidArgumentException('The division of a web link is the connection\'s own.');
+            }
         }
 
         $query = ['_Division_' => $this->divisionNumber(), ...$query];

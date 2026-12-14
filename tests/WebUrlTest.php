@@ -26,11 +26,15 @@ it('links another page of Exact with its own query', function (): void {
 
 it('refuses an id that is not a GUID', function (string $id): void {
     Exact::connection()->salesInvoiceUrl($id);
-})->with(['26700007', INVOICE_ID.'&x=1', ''])->throws(InvalidArgumentException::class);
+})->with(['26700007', INVOICE_ID.'&x=1', '', INVOICE_ID."\n"])->throws(InvalidArgumentException::class);
 
 it('refuses a page name that could leave the docs folder', function (string $page): void {
     Exact::connection()->webUrl($page);
-})->with(['../api/v1/Me', 'https://evil.test/x.aspx', 'Sls.aspx?x=1', 'Page'])->throws(InvalidArgumentException::class);
+})->with(['../api/v1/Me', 'https://evil.test/x.aspx', 'Sls.aspx?x=1', 'Page', "Foo.aspx\n"])->throws(InvalidArgumentException::class);
+
+it('refuses a query key that would override the division', function (string $key): void {
+    Exact::connection()->webUrl('XMLUploadBg.aspx', [$key => 3]);
+})->with(['_division_', '_Division_'])->throws(InvalidArgumentException::class, "The division of a web link is the connection's own.");
 
 it('needs a division', function (): void {
     config()->set('exact.connections.default.division', null);
