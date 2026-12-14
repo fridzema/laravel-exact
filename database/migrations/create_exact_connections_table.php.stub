@@ -8,9 +8,17 @@ use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
+    public function getConnection(): ?string
+    {
+        $connection = config('exact.database_connection');
+
+        return is_string($connection) && $connection !== '' ? $connection : null;
+    }
+
     public function up(): void
     {
-        Schema::create('exact_connections', function (Blueprint $table): void {
+        // Explicit: calling up() directly bypasses the migrator's connection switch.
+        Schema::connection($this->getConnection())->create('exact_connections', function (Blueprint $table): void {
             $table->id();
             $table->string('name')->unique();
             // Encrypted with APP_KEY through the model's casts.
@@ -27,6 +35,6 @@ return new class extends Migration
 
     public function down(): void
     {
-        Schema::dropIfExists('exact_connections');
+        Schema::connection($this->getConnection())->dropIfExists('exact_connections');
     }
 };

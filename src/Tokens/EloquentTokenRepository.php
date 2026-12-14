@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Fridzema\Exact\Tokens;
 
 use Carbon\CarbonImmutable;
+use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Models\ExactConnectionRecord;
 
 /**
@@ -14,7 +15,7 @@ final class EloquentTokenRepository implements TokenRepository
 {
     public function get(string $name): ?StoredTokens
     {
-        $record = ExactConnectionRecord::query()->where('name', $name)->first();
+        $record = ExactConnectionRecord::onWriteConnection()->where('name', $name)->first();
 
         if ($record === null || $record->access_token === null || $record->refresh_token === null || $record->expires_at === null) {
             return null;
@@ -33,7 +34,7 @@ final class EloquentTokenRepository implements TokenRepository
 
     public function store(string $name, StoredTokens $tokens): void
     {
-        $record = ExactConnectionRecord::query()->firstOrNew(['name' => $name]);
+        $record = ExactConnectionRecord::onWriteConnection()->firstOrNew(['name' => $name]);
         $now = CarbonImmutable::now();
         $isFirstConnection = $record->connected_at === null || $record->disconnected_at !== null;
 
@@ -44,7 +45,10 @@ final class EloquentTokenRepository implements TokenRepository
         $record->refreshed_at = $isFirstConnection ? null : $now;
         $record->disconnected_at = null;
         $record->last_error = null;
-        $record->save();
+
+        if ($record->save() === false) {
+            throw new ExactTransportException(sprintf('Storing the tokens of Exact connection "%s" was cancelled.', $name));
+        }
     }
 
     public function markDisconnected(string $name, string $error): void

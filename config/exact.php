@@ -43,6 +43,15 @@ return [
     'token_repository' => EloquentTokenRepository::class,
 
     /*
+     * The database connection of the exact_connections table. Null uses the application's
+     * default connection. Set a dedicated connection to keep token writes out of the
+     * transactions of your own code: a rollback there then cannot undo a refreshed pair.
+     * The connection must be a writer; token reads always use its write PDO. Migrate with
+     * the same value set.
+     */
+    'database_connection' => env('EXACT_DB_CONNECTION'),
+
+    /*
      * The cache store that holds the OAuth states, the token refresh lock and the rate-limit
      * counters. Every web and queue process must share it: redis, database or memcached.
      * A file store only works on a single server; the array store only in tests. Null uses
