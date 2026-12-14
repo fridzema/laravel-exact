@@ -72,7 +72,7 @@ jobs:
         run: vendor/bin/phpstan --error-format=github
 
       - name: Tests
-        run: vendor/bin/pest --ci
+        run: composer test -- --ci
 
       - name: Tag the candidate commit
         run: |
