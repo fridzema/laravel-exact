@@ -2,11 +2,21 @@
 
 declare(strict_types=1);
 
+use Carbon\CarbonImmutable;
+use Fridzema\Exact\ConnectionConfig;
 use Fridzema\Exact\Events\ExactConnected;
 use Fridzema\Exact\ExactRoutes;
+use Fridzema\Exact\Exceptions\ExactConfigurationException;
+use Fridzema\Exact\Exceptions\ExactRejectedException;
+use Fridzema\Exact\Exceptions\ExactTransportException;
+use Fridzema\Exact\Exceptions\RequestOutcome;
+use Fridzema\Exact\Facades\Exact;
+use Fridzema\Exact\OAuth\Authorizer;
 use Fridzema\Exact\OAuth\OAuthState;
 use Fridzema\Exact\Support\ExactCache;
 use Fridzema\Exact\Tests\Support\FailingLockStore;
+use Fridzema\Exact\Tokens\CredentialLock;
+use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Psr7\Request as PsrRequest;
@@ -267,14 +277,31 @@ function connectAssertSanitized(mixed $response, array $secrets): void
     expect(app(TokenRepository::class)->get('default'))->toBeNull();
 
     $response->assertStatus(502);
-    $haystack = (string) $response->getContent();
-
-    for ($exception = $response->exception; $exception !== null; $exception = $exception->getPrevious()) {
-        $haystack .= $exception->getMessage();
-    }
 
     foreach ($secrets as $secret) {
-        expect($haystack)->not->toContain($secret);
+        expect((string) $response->getContent())->not->toContain($secret);
+    }
+}
+
+/**
+ * Runs the exchange itself and checks the thrown exception and its whole chain.
+ */
+function connectAssertExchangeSanitized(string $class, string $message): void
+{
+    $secrets = ['secret-code', 'client-secret', 'new-access', 'new-refresh', 'grant_type'];
+
+    try {
+        app(Authorizer::class)->exchange(ConnectionConfig::fromConfig('default'), 'secret-code');
+        test()->fail('Expected the exchange to fail.');
+    } catch (Throwable $exception) {
+        expect($exception)->toBeInstanceOf($class)
+            ->and($exception->getMessage())->toContain($message);
+
+        for ($link = $exception; $link !== null; $link = $link->getPrevious()) {
+            foreach ($secrets as $secret) {
+                expect($link->getMessage())->not->toContain($secret);
+            }
+        }
     }
 }
 
@@ -369,4 +396,76 @@ it('fails closed with a 502 when the lock backend is down for the whole callback
         expect((string) $response->getContent())->not->toContain($secret);
     }
     Http::assertNothingSent();
+});
+
+it('throws sanitized exchange exceptions without secrets in the chain', function (): void {
+    $mode = 'unreachable';
+    Http::fake(function () use (&$mode) {
+        return match ($mode) {
+            'unreachable' => throw new ConnectException('cURL error 28: https://x/token?code=secret-code client_secret=client-secret', new PsrRequest('POST', 'https://x/token')),
+            'rejected' => Http::response(['error' => 'invalid_grant', 'access_token' => 'new-access'], 400),
+            default => Http::response(['access_token' => 'new-access', 'refresh_token' => 'new-refresh']),
+        };
+    });
+    connectAssertExchangeSanitized(ExactTransportException::class, 'Exact could not be reached.');
+
+    $mode = 'rejected';
+    connectAssertExchangeSanitized(ExactRejectedException::class, 'invalid_grant');
+
+    $mode = 'malformed';
+    connectAssertExchangeSanitized(ExactTransportException::class, 'Exact answered without a token pair.');
+
+    connectUseRequestLockFailure();
+    connectAssertExchangeSanitized(ExactTransportException::class, 'could not be coordinated');
+});
+
+it('does not turn a non-transport error into a connection failure', function (): void {
+    Http::fake(fn () => throw new LogicException('bug in a fake'));
+
+    expect(fn () => app(Authorizer::class)->exchange(ConnectionConfig::fromConfig('default'), 'abc'))
+        ->toThrow(LogicException::class, 'bug in a fake');
+});
+
+function connectUseRefreshLockFailure(): void
+{
+    Cache::extend('connect-refresh-failing', static fn (): Repository => new Repository(new class extends ArrayStore
+    {
+        /**
+         * @param  string  $name
+         * @param  int  $seconds
+         * @param  string|null  $owner
+         */
+        public function lock($name, $seconds = 0, $owner = null): ArrayLock
+        {
+            return str_starts_with($name, 'exact:refresh:')
+                ? (new FailingLockStore)->lock($name, $seconds, $owner)
+                : parent::lock($name, $seconds, $owner);
+        }
+    }));
+    config()->set('cache.stores.connect-refresh-failing', ['driver' => 'connect-refresh-failing']);
+    config()->set('exact.lock_store', 'connect-refresh-failing');
+}
+
+it('refuses a token refresh with a fixed message when the credential lock backend fails', function (): void {
+    connectUseRefreshLockFailure();
+    Http::fake();
+    app(TokenRepository::class)->store('default', new StoredTokens('old-access', 'old-refresh', CarbonImmutable::now()->addSeconds(5)));
+
+    try {
+        Exact::connection()->get('crm/Accounts');
+        $this->fail('Expected a transport exception.');
+    } catch (ExactTransportException $exception) {
+        expect($exception->outcome())->toBe(RequestOutcome::NotSent)
+            ->and($exception->getMessage())->toBe('The tokens could not be coordinated because the lock backend failed.')
+            ->and($exception->getPrevious())->toBeNull();
+    }
+
+    Http::assertNothingSent();
+});
+
+it('lets a lock configuration error through the credential lock', function (): void {
+    config()->set('cache.stores.nolock', ['driver' => 'null']);
+    config()->set('exact.lock_store', 'nolock');
+
+    expect(fn () => CredentialLock::acquire('default'))->toThrow(ExactConfigurationException::class);
 });

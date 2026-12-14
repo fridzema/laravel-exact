@@ -14,7 +14,6 @@ use Fridzema\Exact\Tokens\StoredTokens;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use Psr\Http\Message\ResponseInterface;
-use Throwable;
 
 /**
  * The two OAuth steps of connecting: the address where the Exact user approves the app,
@@ -50,7 +49,7 @@ final class Authorizer
 
         try {
             $response = self::post($client, $config, $code);
-        } catch (Throwable $exception) {
+        } catch (ExactException|GuzzleException $exception) {
             // Raised by the client's own middleware: the request was refused or the answer was unusable.
             if ($exception instanceof ExactTransportException) {
                 $status = $exception->getCode();
@@ -65,6 +64,7 @@ final class Authorizer
                 throw $exception;
             }
 
+            // A transfer failure only: any other error is a bug and propagates as it is.
             // Guzzle's message can carry the request address and body, so it is not chained.
             throw new ExactTransportException('Exact could not be reached.');
         }
