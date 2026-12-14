@@ -113,3 +113,45 @@ it('round-trips both instants of the repeated DST hour for new records', functio
     'first pass (CEST)' => [1792888200], // 2026-10-25 00:30 UTC = 02:30 CEST
     'second pass (CET)' => [1792891800], // 2026-10-25 01:30 UTC = 02:30 CET
 ]);
+
+it('reads stored instants with fractions or an explicit offset', function (string $raw, string $utc): void {
+    date_default_timezone_set('Europe/Amsterdam');
+    DB::table('exact_connections')->insert([
+        'name' => 'raw',
+        'access_token' => encrypt('a', false),
+        'refresh_token' => encrypt('r', false),
+        'expires_at' => $raw,
+    ]);
+
+    $tokens = (new EloquentTokenRepository)->get('raw');
+
+    expect($tokens?->expiresAt->getTimestamp())->toBe(CarbonImmutable::parse($utc, 'UTC')->getTimestamp())
+        ->and($tokens?->expiresAt->getTimezone()->getName())->toBe('UTC');
+})->with([
+    'sql server milliseconds' => ['2026-12-14 12:00:00.000', '2026-12-14 12:00:00'],
+    'microseconds' => ['2026-12-14 12:00:00.250000', '2026-12-14 12:00:00'],
+    'explicit offset' => ['2026-12-14 13:00:00+01:00', '2026-12-14 12:00:00'],
+    'explicit utc offset' => ['2026-12-14 12:00:00+00:00', '2026-12-14 12:00:00'],
+]);
+
+it('writes and reads instants in the date format of the token connection', function (): void {
+    date_default_timezone_set('Europe/Amsterdam');
+    $record = new ExactConnectionRecord(['name' => 'sqlsrv']);
+    $record->setDateFormat('Y-m-d H:i:s.v'); // SqlServerGrammar::getDateFormat()
+    $record->expires_at = CarbonImmutable::parse('2026-12-14 13:00:00', 'Europe/Amsterdam');
+
+    expect($record->getAttributes()['expires_at'])->toBe('2026-12-14 12:00:00.000')
+        ->and($record->expires_at?->getTimestamp())->toBe(CarbonImmutable::parse('2026-12-14 12:00:00', 'UTC')->getTimestamp())
+        ->and($record->expires_at?->getTimezone()->getName())->toBe('UTC');
+});
+
+it('leaves a mutable date it stores untouched', function (): void {
+    $mutable = Carbon\Carbon::parse('2026-12-14 13:00:00', 'Europe/Amsterdam');
+    $record = new ExactConnectionRecord(['name' => 'mutable']);
+
+    $record->expires_at = $mutable;
+
+    expect($mutable->getTimezone()->getName())->toBe('Europe/Amsterdam')
+        ->and($mutable->format('Y-m-d H:i:s'))->toBe('2026-12-14 13:00:00')
+        ->and($record->getAttributes()['expires_at'])->toBe('2026-12-14 12:00:00');
+});
