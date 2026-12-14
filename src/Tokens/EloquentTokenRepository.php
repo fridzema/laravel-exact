@@ -50,7 +50,7 @@ final class EloquentTokenRepository implements TokenRepository
     public function markDisconnected(string $name, string $error): void
     {
         ExactConnectionRecord::query()->where('name', $name)->update([
-            'disconnected_at' => CarbonImmutable::now(),
+            'disconnected_at' => CarbonImmutable::now('UTC'), // a query-builder update skips casts
             'last_error' => $error,
         ]);
     }
