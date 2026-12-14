@@ -118,6 +118,32 @@ describe('malformed 2xx token answers', function (): void {
             ->and(app(TokenRepository::class)->get('default'))->toBeNull();
     })->with($malformed);
 
+    it('refuses a redirect from the token endpoint during a refresh before any write goes out', function (): void {
+        Event::fake([ExactTokenRefreshed::class]);
+        statusTokens(5);
+        Http::fake([
+            'https://start.exactonline.nl/api/oauth2/token' => Http::response(['access_token' => 'new-access', 'refresh_token' => 'new-refresh', 'expires_in' => '600'], 302),
+            '*' => Http::response(['d' => ['ID' => 'x']]),
+        ]);
+
+        try {
+            Exact::connection()->post('crm/Accounts', ['Name' => 'A']);
+        } catch (ExactTransportException $exception) {
+            expect($exception->outcome())->toBe(RequestOutcome::NotSent)
+                ->and($exception->getMessage())->toBe('Exact answered HTTP 302 to a token request.');
+
+            for ($e = $exception; $e !== null; $e = $e->getPrevious()) {
+                expect($e->getMessage())->not->toContain('new-access')->not->toContain('new-refresh');
+            }
+        }
+
+        expect(isset($exception))->toBeTrue()
+            ->and(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('old-refresh');
+        Http::assertSentCount(1);
+        Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), 'crm/Accounts'));
+        Event::assertNotDispatched(ExactTokenRefreshed::class);
+    });
+
     it('answers 502 and stores nothing for a 302 with a token-shaped body', function (): void {
         Http::fake(['*' => Http::response(['access_token' => 'new-access', 'refresh_token' => 'new-refresh', 'expires_in' => '600'], 302)]);
         $state = app(OAuthState::class)->issue('default');
