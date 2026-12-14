@@ -117,6 +117,8 @@ $exact->salesInvoiceUrl($invoiceId);                       // a sales invoice or
 $exact->webUrl('XMLUploadBg.aspx', ['Topic' => 'Layouts']); // any other page of the web app
 ```
 
+Use one connection per Exact app and user, and `->division()` for another administration of the same app and user. Do not point two connections at the same Exact app and user: they share one refresh token, and each refresh invalidates the other's copy. A division is a request-time choice; the connection's tokens, locks and request sequence stay the same. `get`, `lazy()`, `post`, `put`, `delete` and `refresh()` use a private client for the connection and, for writes, its division. A picqer client you keep from `picqer()`, `call()` or `model()` does not receive the pair that `refresh()` stores until its own token expires or reloads: fetch a fresh one after a refresh.
+
 Exact pads some codes with spaces up to their field width: VAT code 20 comes back as `"20 "`. `get()`, `lazy()`, `post()` and `put()` remove the trailing spaces of every field named `Code` or ending in `Code` (`VATCode`, `ItemCode`, ...), in expanded rows too. Set `trim_codes` (`EXACT_TRIM_CODES`) to `false` to get Exact's values unchanged. Picqer models are not changed.
 
 `php artisan exact:divisions` lists the divisions the connected user can reach.
@@ -129,13 +131,41 @@ Every exception extends `Fridzema\Exact\Exceptions\ExactException`.
 |---|---|---|
 | `ExactNotConnectedException` | No tokens, disconnected, refresh token refused (`invalid_grant`), or a 401 | Connect again |
 | `ExactRejectedException` | Exact refused the request: a 4xx, or a 5xx with an Exact message on a read. `$e->status`, `$e->exactMessage` | Fix the request; nothing was created or changed |
-| `ExactTransportException` | Timeout, connection failure, an answer that cannot be read, a 5xx without a message, or **any 5xx on a write**. `$e->exactMessage`. Also when a request waited too long for its turn or for the token lock; the message then says it was not sent | The outcome is unknown: check before retrying a write |
+| `ExactTransportException` | Timeout, connection failure, an answer that cannot be read, a 5xx without a message, **any 5xx on a write**, or a 1xx or 3xx answer to a write. `$e->exactMessage`. Also when a request waited too long for its turn or for the token lock, when the lock store fails, or when tokens cannot be stored locally; the message then says it was not sent | Check `outcome()`. `Unknown`: check before retrying a write |
 | `ExactRateLimitedException` | 429. `$e->retryAt`, `$e->limit` (`minutely` or `daily`) | Retry after `retryAt` |
-| `ExactConfigurationException` | Missing credentials, a malformed division, a division that is not allowed, a cache store that cannot lock or keep the OAuth state | Fix the configuration |
+| `ExactConfigurationException` | Missing credentials, an invalid `base_url`, `timeout` or `request_wait`, a malformed division, a division or address that is not allowed, a cache store that cannot lock or keep the OAuth state or a refreshed pair | Fix the configuration |
 
 `$e->exactMessage` is Exact's own message, such as `Verplicht: Artikelgroep`, or empty when Exact sent none. It never contains a page from a proxy or gateway; the status and a short excerpt of such an answer are in `getMessage()`. Exact sends validation errors as 400 or 500. A 500 on a write is still reported as `ExactTransportException`, because a 5xx does not prove that Exact stored nothing; show `exactMessage` and check before sending the write again.
 
 Messages never contain a URL, a filter or a raw Exact answer. The original exception, available through `getPrevious()`, keeps the details for your logs.
+
+### Was the request sent?
+
+Every package exception has `outcome()`, which returns a `Fridzema\Exact\Exceptions\RequestOutcome`:
+
+| Outcome | Meaning |
+|---|---|
+| `NotSent` | The request never left: nothing was created or changed. Sending it again is safe. |
+| `Refused` | Exact received the request and refused it (a 4xx, a 429, a 401). Nothing was created or changed. |
+| `Unknown` | The request may have taken effect. Check before sending a write again. |
+
+```php
+use Fridzema\Exact\Exceptions\ExactException;
+use Fridzema\Exact\Exceptions\RequestOutcome;
+
+try {
+    $exact->post('crm/Accounts', ['Name' => 'Example Ltd']);
+} catch (ExactException $e) {
+    match ($e->outcome()) {
+        RequestOutcome::NotSent, RequestOutcome::Refused => $this->retryLater(),
+        RequestOutcome::Unknown => $this->checkWhetherItWasStored(),
+    };
+}
+```
+
+`outcome()` describes only the request that failed. In a `call()` callback that made a write and then failed on a second request, it says nothing about the first one: that write may have taken effect. Exceptions that are not this package's, such as one thrown by your own callback, pass through `call()` unchanged.
+
+`NotSent` after a token problem means no business request went out; the token request itself may have reached Exact. A credential lock that could not be had in time also reports `NotSent`. `refresh()` makes no business request, so its "request was not sent" message only means the refresh was not sent.
 
 ## Rate limits
 
@@ -150,17 +180,25 @@ public function middleware(): array
 }
 ```
 
-When fewer calls are left than the job needs, the job is released until the limit resets (the daily reset when the day is used up, otherwise the minute reset). A 429 throws `ExactRateLimitedException` and fires `ExactRateLimited`; its `division` is null for a call without a division, such as `current/Me`.
+When fewer calls are left than the job needs, the job is released until the limit resets (the daily reset when the day is used up, otherwise the minute reset). A 429 throws `ExactRateLimitedException` and fires `ExactRateLimited`.
+
+Limits are kept per division, and the counters and the event use the division of the request itself, not the connection's default: a call made with `->division(7654321)` is counted against 7654321. A call without a division, such as `current/Me`, records no counters and fires the event with `division` null.
 
 ## Many workers
 
 Exact does not allow parallel calls, and it rotates the refresh token on every refresh. The package coordinates both through `lock_store`, which every process must share:
 
-- **One call at a time.** Every request of one Exact app (the same base URL and client ID) waits for the one before it, across connections, web requests, commands and queue workers. A request that waits longer than `request_wait` seconds (default 60) fails with `ExactTransportException` and is not sent. The lock is held for a single HTTP request only, never across a `lazy()` loop or your callback. Turn it off with `EXACT_SEQUENTIAL_REQUESTS=false` if you coordinate calls yourself.
+- **One call at a time.** Every request of one Exact app (the same base URL and client ID) waits for the one before it, across connections, web requests, commands and queue workers. A request that waits longer than `request_wait` seconds (default 60) fails with `ExactTransportException` and is not sent. The same happens when the lock store errors: the request is refused rather than sent without its turn. The lock is held for a single HTTP request only, never across a `lazy()` loop or your callback. The OAuth code exchange takes its turn too. `timeout` must be above 0 and `request_wait` 0 or more, or the request is refused with `ExactConfigurationException` before it is sent. Turn it off with `EXACT_SEQUENTIAL_REQUESTS=false` if you coordinate calls yourself; the lock is then skipped.
 - **One credential change at a time.** A refresh, the OAuth callback storing a new connection and `exact:disconnect` share one lock per connection. A refused refresh only marks the connection disconnected when the stored pair is still the one that was refused, so a reconnect is never undone by a late failure.
-- **A refreshed pair is never lost silently.** Exact invalidates the old refresh token the moment it issues a new one. If storing the new pair fails three times, it is kept encrypted in the cache and stored on the next refresh, unless the connection was reconnected or disconnected in the meantime. If the cache fails too, the next call reports `invalid_grant` and the connection needs `exact:connect`.
+- **A refreshed pair is only replaced over the pair it refreshed.** The package stores it only while the connection still holds the refresh token it started from, so a late refresh cannot undo a reconnect or a disconnect. The credential lock is held for the whole refresh, from the token request to the write.
+- **A refreshed pair is not lost silently.** Exact invalidates the old refresh token the moment it issues a new one. If storing the new pair fails, it is kept encrypted in the cache for up to 30 days, under a key derived from the replaced refresh token and `APP_KEY`, and stored on the next refresh, unless the connection was reconnected or disconnected in the meantime. Recovery therefore depends on that cache entry surviving and on every process sharing the cache. Rotating `APP_KEY` strands kept pairs until they expire. If the cache fails too, the next call reports `invalid_grant` and the connection needs `exact:connect`.
 
-A custom `TokenRepository` takes part automatically: the package holds the locks around every call to `store()`, `markDisconnected()` and `forget()` that changes credentials. Its `get()` must read from storage every time, not from memory.
+Two settings matter for this:
+
+- **`lock_store` must be shared by every process** (redis, memcached or database) and must not take its locks inside your own database transactions. A `database` cache store on the same connection your code runs transactions on is refused before any token request, because the kept pair and the lock would roll back with your transaction. Use redis, or point the store at its own connection.
+- **`EXACT_DB_CONNECTION`** (`database_connection`) names the database connection of the `exact_connections` table. Add a separate entry to `config/database.php` with the same credentials as your main connection, so token writes commit on their own and a rollback in your code cannot undo a refreshed pair. It must be a writer. Run the migration with the same value set. With the default (null) the tokens use your default connection, and a token write inside an open transaction is refused unless an independent shared store keeps the pair. The OAuth callback refuses to store a first pair inside a transaction.
+
+A custom `TokenRepository` takes part automatically: the package holds the locks around every call to `store()`, `markDisconnected()` and `forget()` that changes credentials. Its `get()` must read from storage every time, not from memory. A repository that only implements `TokenRepository` stores unconditionally: implement `Fridzema\Exact\Tokens\ConditionalTokenRepository` (`replace()`) to get the atomic replacement above. The package cannot see the transactions of a custom repository, so its `store()` must be durable when it returns and must not run inside a transaction the caller can roll back.
 
 ## Keep the connection alive
 
@@ -171,7 +209,7 @@ Exact rotates the refresh token on every refresh, and an unused refresh token ev
 Schedule::command('exact:refresh')->weekly();
 ```
 
-`exact:refresh` only asks Exact for a new pair when the access token has expired. When another worker refreshed a moment ago, it reports that the tokens are still valid and sends nothing. `exact:refresh --force` always refreshes. In code, `$exact->refresh()` returns whether it stored a new pair.
+`exact:refresh` only asks Exact for a new pair when the access token has expired. When another worker refreshed a moment ago, it reports that the tokens are still valid and sends nothing. `exact:refresh --force` refreshes early, but never within 570 seconds of the previous pair (30 seconds before its expiry): Exact only issues a new pair after that, and an earlier request may be refused and may cost the refresh token. Within that window `--force` sends nothing, says so and exits 0. In code, `$exact->refresh()` returns whether it stored a new pair; `refresh(force: true)` follows the same floor.
 
 Listen to `ExactDisconnected` to tell someone to run `exact:connect` again.
 
@@ -216,15 +254,19 @@ The manager is bound as a scoped instance: each request and each queued job star
 - The browser start route is off by default and needs a Gate ability.
 - Exact allows one active refresh token per app and user. Two apps or environments sharing one Exact app and user will disconnect each other: give each environment its own Exact app.
 - Use `allowed_divisions` to keep a test environment away from production administrations. Every request is checked just before it leaves, whoever built it: `get`/`post`/`put`/`delete`, `lazy()` and its next-page links, picqer models, the raw picqer connection after `setDivision()`, and picqer's XML and file downloads (by their `_Division_` parameter). With a non-empty list or `require_allowed_divisions`, an address that names no division is refused, except `current/` and `system/Users`, which belong to the user. Set `require_allowed_divisions` to make an empty list refuse every division, so a missing setting cannot open every administration.
-- Requests only go to the connection's own Exact host, and redirects are never followed, so the token cannot leave for another address.
-- The OAuth code exchange does not fire Laravel's `ResponseReceived` event, so Telescope and similar listeners do not record the token pair. `RequestSending` listeners still see the token request body (code and client secret): do not log request bodies for the token endpoint.
+- `base_url` must be `https://host` (a port is allowed) with no path, query, fragment or user info. Plain `http` is accepted only for `127.0.0.1`, `localhost` and `::1`.
+- Requests only go to the connection's own Exact host, and redirects are never followed, so the token cannot leave for another address. A 1xx or 3xx answer is a failure, not a success.
+- Paths with dot segments or encoded separators (`%2e`, `%2f`, backslashes) and conflicting `_Division_` parameters are refused before sending. The legacy `docs/XMLUpload.aspx`, `XMLDownload.aspx` and `SysAttachment.aspx` pages count as division requests only with a `_Division_` parameter. With an allow-list, any other address that names a division, or none, is refused. `webUrl()` refuses a `_Division_` query key, because it sets the division itself.
+- Guard and paging messages carry no URL, so a refused division in the middle of `lazy()` yields the rows of the current page first and then throws a message without an address.
+- The OAuth code exchange runs through the package's own HTTP client, so Laravel's `ResponseReceived` event is not fired for it and Telescope and similar listeners do not record the token pair. `RequestSending` listeners still see the token request body (code and client secret): do not log request bodies for the token endpoint.
 
 Report security issues as described in [SECURITY.md](SECURITY.md).
 
 ## Develop the package
 
 ```bash
-composer test      # Pest
+composer test      # Pest, without the integration group
+composer test:integration  # Redis and Postgres tests; needs both services
 composer analyse   # PHPStan level 10
 composer format    # Pint
 composer mutate    # mutation testing
