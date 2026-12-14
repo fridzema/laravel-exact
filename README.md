@@ -62,10 +62,12 @@ From the command line:
 
 ```bash
 php artisan exact:connect            # prints the address to open
-php artisan exact:status             # connected? token, last refresh, rate limits
+php artisan exact:status             # connected? token times (app timezone, with offset), rate limits
 ```
 
 Open the printed address, sign in to Exact and approve the app. Exact sends the browser back to the callback route, which stores the tokens and fires `ExactConnected`. The address works once and for 10 minutes.
+
+The callback answers 403 for an unknown or expired state and 400 when Exact sends an `error` or no `code`. It answers 502 when the state cannot be checked (the lock store fails or cannot hold it), when the code exchange fails (Exact refuses the code, cannot be reached or answers without a token pair), when the exchange cannot be coordinated (the credential lock or the request turn) and when the new pair cannot be stored. A storage arrangement that could lose the first pair, such as token writes inside an open transaction, is refused before the code is exchanged with `ExactConfigurationException`: a configuration error, which your exception handler renders (500 by default).
 
 Or from the browser, with the optional start route. It is off by default; turn it on and say who may use it:
 
@@ -137,7 +139,7 @@ Every exception extends `Fridzema\Exact\Exceptions\ExactException`.
 
 `$e->exactMessage` is Exact's own message, such as `Verplicht: Artikelgroep`, or empty when Exact sent none. It never contains a page from a proxy or gateway; the status and a short excerpt of such an answer are in `getMessage()`. Exact sends validation errors as 400 or 500. A 500 on a write is still reported as `ExactTransportException`, because a 5xx does not prove that Exact stored nothing; show `exactMessage` and check before sending the write again.
 
-Messages never contain a URL, a filter or a raw Exact answer. The original exception, available through `getPrevious()`, keeps the details for your logs.
+Messages never contain a URL, a filter or a raw Exact answer. The original exception, available through `getPrevious()`, keeps the details for your logs, except for failures of the token endpoint (a refresh, `invalid_grant` included, or the OAuth code exchange): their request and answer hold credentials, so those exceptions have no previous exception on purpose.
 
 ### Was the request sent?
 
@@ -157,11 +159,14 @@ try {
     $exact->post('crm/Accounts', ['Name' => 'Example Ltd']);
 } catch (ExactException $e) {
     match ($e->outcome()) {
-        RequestOutcome::NotSent, RequestOutcome::Refused => $this->retryLater(),
-        RequestOutcome::Unknown => $this->checkWhetherItWasStored(),
+        RequestOutcome::NotSent => $this->retryLater(),              // never left: safe to send again
+        RequestOutcome::Refused => $this->handleRejection($e),       // nothing changed: fix it, reconnect or wait
+        RequestOutcome::Unknown => $this->checkWhetherItWasStored(), // may have taken effect
     };
 }
 ```
+
+Only `NotSent` makes it safe to send the same request again as it is. `Refused` covers validation errors (4xx), a 401 and a 429: sent again unchanged and at once, the request is refused again, so fix it, reconnect, or wait for `retryAt` first.
 
 `outcome()` describes only the request that failed. In a `call()` callback that made a write and then failed on a second request, it says nothing about the first one: that write may have taken effect. Exceptions that are not this package's, such as one thrown by your own callback, pass through `call()` unchanged.
 
@@ -191,12 +196,12 @@ Exact does not allow parallel calls, and it rotates the refresh token on every r
 - **One call at a time.** Every request of one Exact app (the same base URL and client ID) waits for the one before it, across connections, web requests, commands and queue workers. A request that waits longer than `request_wait` seconds (default 60) fails with `ExactTransportException` and is not sent. The same happens when the lock store errors: the request is refused rather than sent without its turn. The lock is held for a single HTTP request only, never across a `lazy()` loop or your callback. The OAuth code exchange takes its turn too. `timeout` must be above 0 and `request_wait` 0 or more, or the request is refused with `ExactConfigurationException` before it is sent. Turn it off with `EXACT_SEQUENTIAL_REQUESTS=false` if you coordinate calls yourself; the lock is then skipped.
 - **One credential change at a time.** A refresh, the OAuth callback storing a new connection and `exact:disconnect` share one lock per connection. A refused refresh only marks the connection disconnected when the stored pair is still the one that was refused, so a reconnect is never undone by a late failure.
 - **A refreshed pair is only replaced over the pair it refreshed.** The package stores it only while the connection still holds the refresh token it started from, so a late refresh cannot undo a reconnect or a disconnect. The credential lock is held for the whole refresh, from the token request to the write.
-- **A refreshed pair is not lost silently.** Exact invalidates the old refresh token the moment it issues a new one. If storing the new pair fails, it is kept encrypted in the cache for up to 30 days, under a key derived from the replaced refresh token and `APP_KEY`, and stored on the next refresh, unless the connection was reconnected or disconnected in the meantime. Recovery therefore depends on that cache entry surviving and on every process sharing the cache. Rotating `APP_KEY` strands kept pairs until they expire. If the cache fails too, the next call reports `invalid_grant` and the connection needs `exact:connect`.
+- **A refreshed pair is not lost silently.** Exact invalidates the old refresh token the moment it issues a new one. If storing the new pair fails, it is kept encrypted in the cache for up to 30 days, under a key derived from the replaced refresh token and `APP_KEY`, and stored on the next refresh, unless the connection was reconnected or disconnected in the meantime. Recovery therefore depends on that cache entry surviving and on every process sharing the cache. Rotating `APP_KEY` strands kept pairs until they expire. If the cache fails too, the next call reports `invalid_grant` and the connection needs `exact:connect`. When the cache cannot keep a pair whose write joins an open transaction on the token connection, the write goes ahead but is durable only once that transaction commits: if it rolls back, the package reports an `ExactTransportException` that says reconnection may be required (on Laravel before 12.10, which cannot follow the rollback, it reports this at once).
 
 Two settings matter for this:
 
-- **`lock_store` must be shared by every process** (redis, memcached or database) and must not take its locks inside your own database transactions. A `database` cache store on the same connection your code runs transactions on is refused before any token request, because the kept pair and the lock would roll back with your transaction. Use redis, or point the store at its own connection.
-- **`EXACT_DB_CONNECTION`** (`database_connection`) names the database connection of the `exact_connections` table. Add a separate entry to `config/database.php` with the same credentials as your main connection, so token writes commit on their own and a rollback in your code cannot undo a refreshed pair. It must be a writer. Run the migration with the same value set. With the default (null) the tokens use your default connection, and a token write inside an open transaction is refused unless an independent shared store keeps the pair. The OAuth callback refuses to store a first pair inside a transaction.
+- **`lock_store` must be shared by every process** (redis, memcached or database) and must not take its locks inside your own database transactions. A `database` store is refused only while a transaction is open, never outside one. While its lock connection (`lock_connection`, else `connection`, else the default connection) is inside an open transaction, every Exact request is refused with `ExactConfigurationException` before it is sent (unless `sequential_requests` is off), and so is a refresh: other processes cannot see a lock taken there. A refresh whose token write would join an open transaction is also refused while the store's own connection is inside a transaction, because the kept pair would roll back with it. Laravel's default `CACHE_STORE=database` with `EXACT_LOCK_STORE` unset is such a store: use redis, or give the store a `lock_connection` outside your transactions.
+- **`EXACT_DB_CONNECTION`** (`database_connection`) names the database connection of the `exact_connections` table. Add a separate entry to `config/database.php` with the same credentials as your main connection, so token writes commit on their own and a rollback in your code cannot undo a refreshed pair. It must be a writer. Run the migration with the same value set. With the default (null) the tokens use your default connection, and a token write inside an open transaction is refused unless an independent shared store keeps the pair. The OAuth callback refuses to store a first pair inside a transaction. On MySQL and MariaDB the token connection's session must use UTC (`'timezone' => '+00:00'` on that connection): the package writes UTC wall clocks, and `timestamp` columns convert from the session time zone.
 
 A custom `TokenRepository` takes part automatically: the package holds the locks around every call to `store()`, `markDisconnected()` and `forget()` that changes credentials. Its `get()` must read from storage every time, not from memory. A repository that only implements `TokenRepository` stores unconditionally: implement `Fridzema\Exact\Tokens\ConditionalTokenRepository` (`replace()`) to get the atomic replacement above. The package cannot see the transactions of a custom repository, so its `store()` must be durable when it returns and must not run inside a transaction the caller can roll back.
 
