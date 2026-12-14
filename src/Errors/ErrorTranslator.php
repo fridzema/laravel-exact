@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace Fridzema\Exact\Errors;
 
 use Carbon\CarbonImmutable;
+use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Exceptions\ExactException;
 use Fridzema\Exact\Exceptions\ExactNotConnectedException;
 use Fridzema\Exact\Exceptions\ExactRateLimitedException;
 use Fridzema\Exact\Exceptions\ExactRejectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Exceptions\RequestOutcome;
+use Fridzema\Exact\Http\Endpoint;
+use Fridzema\Exact\Http\EndpointKind;
 use Fridzema\Exact\Http\RequestContext;
 use Fridzema\Exact\RateLimits\RateLimitHeaders;
 use GuzzleHttp\Exception\BadResponseException;
@@ -248,7 +251,11 @@ final class ErrorTranslator
 
     private static function isTokenRequest(RequestInterface $request): bool
     {
-        return str_ends_with($request->getUri()->getPath(), '/oauth2/token');
+        try {
+            return Endpoint::parse($request->getUri())->kind === EndpointKind::Token;
+        } catch (ExactConfigurationException) {
+            return false;
+        }
     }
 
     /**

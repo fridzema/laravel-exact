@@ -80,8 +80,14 @@ describe('the outbound guard', function (): void {
         Http::fake();
         $exact = Exact::connection();
 
-        expect(fn () => $exact->call(fn (Connection $picqer): mixed => $picqer->downloadFile('https://evil.example/docs/file.pdf')))
-            ->toThrow(ExactConfigurationException::class, 'only calls https://start.exactonline.nl.');
+        try {
+            $exact->call(fn (Connection $picqer): mixed => $picqer->downloadFile('https://evil.example/docs/file.pdf'));
+        } catch (ExactConfigurationException $exception) {
+            expect($exception->getMessage())->toBe('Exact connection "default" only calls its own Exact host.')
+                ->and($exception->getMessage())->not->toContain('evil.example');
+        }
+
+        expect(isset($exception))->toBeTrue();
         Http::assertNothingSent();
     });
 
@@ -95,8 +101,15 @@ describe('the outbound guard', function (): void {
         config()->set('exact.connections.default.allowed_divisions', [1]);
         app()->forgetScopedInstances();
 
-        expect(fn () => Exact::connection()->call(fn (Connection $picqer): mixed => $picqer->downloadFile($file)))
-            ->toThrow(ExactConfigurationException::class, 'names no division');
+        try {
+            Exact::connection()->call(fn (Connection $picqer): mixed => $picqer->downloadFile($file));
+        } catch (ExactConfigurationException $exception) {
+            expect($exception->getMessage())->toBe('Exact connection "default" restricts divisions and refuses a request that names no division.')
+                ->and($exception->getMessage())->not->toContain('SysAttachment')
+                ->and($exception->getMessage())->not->toContain('abc');
+        }
+
+        expect(isset($exception))->toBeTrue();
         Http::assertSentCount(1);
     });
 

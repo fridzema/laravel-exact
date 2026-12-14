@@ -12,6 +12,8 @@ use Fridzema\Exact\Exceptions\ExactException;
 use Fridzema\Exact\Exceptions\ExactNotConnectedException;
 use Fridzema\Exact\Exceptions\ExactRateLimitedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
+use Fridzema\Exact\Http\Endpoint;
+use Fridzema\Exact\Http\EndpointKind;
 use Fridzema\Exact\Http\PicqerClientFactory;
 use Fridzema\Exact\Http\RequestContext;
 use Fridzema\Exact\RateLimits\RateLimits;
@@ -20,11 +22,13 @@ use Fridzema\Exact\Tokens\CredentialLock;
 use Fridzema\Exact\Tokens\TokenRefresher;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Generator;
+use GuzzleHttp\Psr7\Uri;
 use InvalidArgumentException;
 use Picqer\Financials\Exact\Connection;
 use Picqer\Financials\Exact\Model;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\UriInterface;
 use Throwable;
 
 /**
@@ -160,16 +164,17 @@ final class ExactConnection
                 throw new ExactTransportException('Exact answered a page request with something other than a collection.');
             }
 
+            // One yield per row, so keys keep counting up across pages. The rows go out
+            // before the next link is judged, so a refusal never costs the page in hand.
+            foreach ($rows as $row) {
+                yield is_array($row) ? $this->trimCodes($row) : $row;
+            }
+
             if (is_string($next) && isset($seen[$next])) {
                 throw new ExactTransportException('Exact sent the same next-page link twice.');
             }
 
-            $url = is_string($next) ? $this->checkedAbsoluteUrl($next, $this->config->baseUrl.'/api/v1/') : null;
-
-            // One yield per row, so keys keep counting up across pages.
-            foreach ($rows as $row) {
-                yield is_array($row) ? $this->trimCodes($row) : $row;
-            }
+            $url = is_string($next) ? $this->checkedAbsolute($next) : null;
         }
     }
 
@@ -354,7 +359,7 @@ final class ExactConnection
 
         $client->setClient($this->clients->make(
             function (ResponseInterface $response, RequestInterface $request): void {
-                $division = $this->requestDivision($request) ?? $this->division;
+                $division = self::endpointOf($request)->division ?? $this->division;
 
                 if (is_int($division)) {
                     // Best effort: a cache outage must not turn a successful call into an error.
@@ -392,68 +397,59 @@ final class ExactConnection
     private function guard(RequestInterface $request): void
     {
         $uri = $request->getUri();
-        $base = parse_url($this->config->baseUrl);
-        $scheme = is_array($base) ? ($base['scheme'] ?? '') : '';
-        $host = is_array($base) ? ($base['host'] ?? '') : '';
-        $port = is_array($base) ? ($base['port'] ?? null) : null;
 
-        if (strcasecmp($uri->getScheme(), $scheme) !== 0 || strcasecmp($uri->getHost(), $host) !== 0 || $uri->getPort() !== $port) {
-            throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" only calls {$this->config->baseUrl}.");
+        if (! $this->isOwnHost($uri)) {
+            throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" only calls its own Exact host.");
         }
 
-        if (self::isTokenRequest($request) || self::namesNoDivision($uri->getPath())) {
+        $endpoint = Endpoint::parse($uri);
+
+        if ($endpoint->kind === EndpointKind::Token || $endpoint->kind === EndpointKind::User) {
             return;
         }
 
-        $division = $this->requestDivision($request);
-
-        if ($division === null) {
+        if ($endpoint->division === null) {
             if ($this->config->restrictsDivisions()) {
-                throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" restricts divisions and refuses {$uri->getPath()}, which names no division.");
+                throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" restricts divisions and refuses a request that names no division.");
             }
 
             return;
         }
 
-        if (! $this->config->allows($division)) {
-            throw new ExactConfigurationException($this->config->refusal($division));
+        if (! $this->config->allows($endpoint->division)) {
+            throw new ExactConfigurationException($this->config->refusal($endpoint->division));
         }
     }
 
     /**
-     * The division a request is for: in the REST path (beta paths included), or in the
-     * _Division_ parameter of picqer's XML and file addresses.
+     * Whether an address is on this connection's Exact host: same scheme, host and port,
+     * and nobody's credentials in front of the host.
      */
-    private function requestDivision(RequestInterface $request): ?int
+    private function isOwnHost(UriInterface $uri): bool
     {
-        $uri = $request->getUri();
+        $base = new Uri($this->config->baseUrl);
 
-        if (preg_match('#^/api/v1/(?:beta/)?(\d+)(?:/|$)#', $uri->getPath(), $match) === 1) {
-            return (int) $match[1];
+        return $uri->getUserInfo() === ''
+            && strcasecmp($uri->getScheme(), $base->getScheme()) === 0
+            && strcasecmp($uri->getHost(), $base->getHost()) === 0
+            && $uri->getPort() === $base->getPort();
+    }
+
+    /**
+     * What a request is, or null when it cannot be told: such a request is nothing special.
+     */
+    private static function endpointOf(RequestInterface $request): ?Endpoint
+    {
+        try {
+            return Endpoint::parse($request->getUri());
+        } catch (ExactConfigurationException) {
+            return null;
         }
-
-        parse_str($uri->getQuery(), $query);
-
-        foreach ($query as $key => $value) {
-            if (strcasecmp((string) $key, '_Division_') === 0 && is_string($value) && ctype_digit($value)) {
-                return (int) $value;
-            }
-        }
-
-        return null;
     }
 
     private static function isTokenRequest(RequestInterface $request): bool
     {
-        return $request->getUri()->getPath() === '/api/oauth2/token';
-    }
-
-    /**
-     * REST endpoints that belong to the user rather than to a division.
-     */
-    private static function namesNoDivision(string $path): bool
-    {
-        return preg_match('#^/api/v1/(?:current/|system/Users(?:$|[(/?]))#', $path) === 1;
+        return self::endpointOf($request)?->kind === EndpointKind::Token;
     }
 
     private function refresher(): TokenRefresher
@@ -472,7 +468,7 @@ final class ExactConnection
         $api = $this->config->baseUrl.'/api/v1/';
 
         if (preg_match('#^https?://#i', $path) === 1) {
-            return $this->checkedAbsoluteUrl($path, $api);
+            return $this->checkedAbsolute($path);
         }
 
         if (str_starts_with($path, 'current/')) {
@@ -489,25 +485,24 @@ final class ExactConnection
     /**
      * An absolute URL is only sent when it points at this connection's Exact API and at
      * an allowed division, so neither the token nor a request can leave that boundary.
+     * The refusal says why, never where.
      */
-    private function checkedAbsoluteUrl(string $url, string $api): string
+    private function checkedAbsolute(string $url): string
     {
-        if (strncasecmp($url, $api, strlen($api)) !== 0) {
-            throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" only calls URLs under {$api}.");
+        try {
+            $uri = new Uri($url);
+        } catch (InvalidArgumentException) {
+            throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" only calls URLs under its own Exact API.");
         }
 
-        $segment = explode('/', substr($url, strlen($api)), 2)[0];
+        $endpoint = $this->isOwnHost($uri) ? Endpoint::parse($uri) : null;
 
-        if ($segment === 'current') {
-            return $url;
+        if ($endpoint === null || ! in_array($endpoint->kind, [EndpointKind::Rest, EndpointKind::Beta, EndpointKind::User], true)) {
+            throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" only calls URLs under its own Exact API.");
         }
 
-        if (! ctype_digit($segment)) {
-            throw new ExactConfigurationException("The Exact URL {$url} names no division.");
-        }
-
-        if (! $this->config->allows((int) $segment)) {
-            throw new ExactConfigurationException($this->config->refusal((int) $segment));
+        if ($endpoint->division !== null && ! $this->config->allows($endpoint->division)) {
+            throw new ExactConfigurationException($this->config->refusal($endpoint->division));
         }
 
         return $url;
