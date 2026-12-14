@@ -138,6 +138,8 @@ it('passes a job through when limits are unknown or reset', function (): void {
 it('still returns the answer when the rate limits cannot be stored', function (): void {
     config()->set('cache.stores.broken', ['driver' => 'database', 'table' => 'missing_cache_table', 'lock_table' => 'missing_lock_table']);
     config()->set('exact.lock_store', 'broken');
+    // A failing lock backend now refuses the request; this test is about the limit store.
+    config()->set('exact.sequential_requests', false);
     app()->forgetScopedInstances();
     Http::fake(['*' => Http::response(['d' => ['results' => [['ID' => 'a']]]], 200, limitHeaders(5, CarbonImmutable::now()->addSeconds(30)))]);
 

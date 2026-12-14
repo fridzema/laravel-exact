@@ -135,26 +135,26 @@ final class PicqerClientFactory
     }
 
     /**
-     * The turn of this request, or null when the cache store is down: parallel calls risk
-     * a refusal from Exact, an outage of the cache must not stop every call.
+     * The turn of this request. When the lock backend fails the request is refused: sent
+     * without the lock, it could run parallel to another one and draw a refusal from Exact.
      *
      * @throws ExactConfigurationException when the store cannot lock at all
-     * @throws ExactTransportException when other requests keep the turn too long; this
-     *                                 request was not sent
+     * @throws ExactTransportException when other requests keep the turn too long, or the
+     *                                 lock backend fails; this request was not sent
      */
-    private static function waitForTurn(string $sequence): ?Lock
+    private static function waitForTurn(string $sequence): Lock
     {
-        $lock = ExactCache::lockProvider()->lock("exact:request:{$sequence}", self::requestLockSeconds());
-        $wait = self::requestWait();
-
         try {
-            $lock->block($wait);
+            $lock = ExactCache::lockProvider()->lock("exact:request:{$sequence}", self::requestLockSeconds());
+            $lock->block(self::requestWait());
+        } catch (ExactConfigurationException $exception) {
+            throw $exception;
         } catch (LockTimeoutException $exception) {
             throw new ExactTransportException('Timed out waiting for other Exact requests to finish; this request was not sent.', 0, $exception, '', RequestOutcome::NotSent);
         } catch (Throwable $exception) {
             report($exception);
 
-            return null;
+            throw new ExactTransportException('Exact requests could not be coordinated; this request was not sent.', 0, $exception, '', RequestOutcome::NotSent);
         }
 
         return $lock;
