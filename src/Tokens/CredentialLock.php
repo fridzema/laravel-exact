@@ -11,6 +11,7 @@ use Fridzema\Exact\Http\PicqerClientFactory;
 use Fridzema\Exact\Support\ExactCache;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Throwable;
 
 /**
  * The one lock around every change to a connection's credentials: a token refresh,
@@ -29,12 +30,17 @@ final class CredentialLock
      */
     public static function acquire(string $connection): Lock
     {
-        $lock = ExactCache::lockProvider()->lock("exact:refresh:{$connection}", self::seconds());
-
         try {
+            $lock = ExactCache::lockProvider()->lock("exact:refresh:{$connection}", self::seconds());
             $lock->block(self::WAIT_SECONDS);
         } catch (LockTimeoutException $exception) {
             throw new ExactTransportException("Timed out waiting for another change to the tokens of Exact connection \"{$connection}\".", 0, $exception, '', RequestOutcome::NotSent);
+        } catch (ExactConfigurationException $exception) {
+            throw $exception;
+        } catch (Throwable $exception) {
+            report($exception);
+
+            throw new ExactTransportException('The tokens could not be coordinated because the lock backend failed.', 0, null, '', RequestOutcome::NotSent);
         }
 
         return $lock;

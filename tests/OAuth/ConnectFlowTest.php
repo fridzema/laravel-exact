@@ -354,3 +354,19 @@ it('answers a sanitized 502 for a malformed success body', function (): void {
 
     connectAssertSanitized($this->get($url), $secrets);
 });
+
+it('fails closed with a 502 when the lock backend is down for the whole callback', function (): void {
+    fakeTokenEndpoint();
+    [$url] = connectLeakState();
+    Cache::extend('connect-down', static fn (): Repository => new Repository(new FailingLockStore));
+    config()->set('cache.stores.connect-down', ['driver' => 'connect-down']);
+    config()->set('exact.lock_store', 'connect-down');
+
+    $response = $this->get($url)->assertStatus(502);
+
+    expect(app(TokenRepository::class)->get('default'))->toBeNull();
+    foreach (['secret-code', preg_replace('/^.*state=/', '', $url)] as $secret) {
+        expect((string) $response->getContent())->not->toContain($secret);
+    }
+    Http::assertNothingSent();
+});

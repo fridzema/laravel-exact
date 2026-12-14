@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Fridzema\Exact\OAuth;
 
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
+use Fridzema\Exact\Exceptions\ExactTransportException;
+use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Support\ExactCache;
 use Illuminate\Support\Str;
+use Throwable;
 
 /**
  * One-time OAuth states. A state is bound to the connection it was issued for and, when
@@ -41,10 +44,21 @@ final class OAuthState
             return false;
         }
 
-        $lock = ExactCache::lockProvider()->lock(self::key($state).':lock', 10);
+        try {
+            $lock = ExactCache::lockProvider()->lock(self::key($state).':lock', 10);
+            $acquired = $lock->get();
+        } catch (ExactConfigurationException $exception) {
+            throw $exception;
+        } catch (Throwable $exception) {
+            // Fail closed: a state that cannot be verified is never accepted. The backend
+            // error is reported, not echoed, and the state stays out of the message.
+            report($exception);
+
+            throw new ExactTransportException('The connection could not be verified because the lock backend failed.', 0, null, '', RequestOutcome::NotSent);
+        }
 
         // Another callback with this state is being handled right now: only one may win.
-        if ($lock->get() !== true) {
+        if ($acquired !== true) {
             return false;
         }
 

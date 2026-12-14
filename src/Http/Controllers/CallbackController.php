@@ -33,7 +33,14 @@ final class CallbackController
     ): Response|RedirectResponse {
         $owner = $request->hasSession() ? OAuthState::sessionOwner($request->session()->getId()) : null;
 
-        if (! $states->pull($request->string('state')->toString(), $connection, $owner)) {
+        try {
+            $valid = $states->pull($request->string('state')->toString(), $connection, $owner);
+        } catch (ExactException $exception) {
+            // Unverifiable is refused, never accepted.
+            return self::text($exception->getMessage().' Start the connection again.', 502);
+        }
+
+        if (! $valid) {
             return self::text('This Exact connection link is unknown or expired. Start the connection again.', 403);
         }
 
