@@ -67,6 +67,28 @@ final class ExactCache
     }
 
     /**
+     * Refuse a database store that would take its locks inside an open transaction: other
+     * processes cannot see them until it commits, so they coordinate nothing. The locks
+     * use the store's lock_connection, else its connection, else the default connection.
+     *
+     * @throws ExactConfigurationException
+     */
+    public static function assertLocksOutsideTransactions(): void
+    {
+        $store = self::lockProvider();
+
+        if (! $store instanceof DatabaseStore) {
+            return;
+        }
+
+        $locks = $store->getLockConnection() ?? $store->getConnection();
+
+        if ($locks->transactionLevel() > 0) {
+            throw new ExactConfigurationException('The cache store "'.self::storeName().'" takes its locks inside an open transaction on database connection "'.self::connectionName($locks).'", where other processes cannot see them. Exact requests and tokens are not coordinated under transactional locks; give the store a lock_connection outside the transaction.');
+        }
+    }
+
+    /**
      * Refuse a store that cannot keep a refreshed pair safe until it is stored. A database
      * store's lock connection and data connection are checked separately: locks taken
      * inside a transaction stay invisible to other processes until it commits, and a pair
@@ -78,18 +100,11 @@ final class ExactCache
      */
     public static function assertKeepsRefreshedPairs(bool $tokenWritesInTransaction): void
     {
+        self::assertLocksOutsideTransactions();
         $store = self::lockProvider();
 
-        if ($store instanceof DatabaseStore) {
-            $locks = $store->getLockConnection() ?? $store->getConnection();
-
-            if ($locks->transactionLevel() > 0) {
-                throw new ExactConfigurationException('The cache store "'.self::storeName().'" takes its locks inside an open transaction on database connection "'.self::connectionName($locks).'". Exact tokens are not changed under transactional locks; give the store a lock_connection outside the transaction.');
-            }
-
-            if ($tokenWritesInTransaction && $store->getConnection()->transactionLevel() > 0) {
-                throw new ExactConfigurationException('The Exact tokens are written inside an open transaction, and the cache store "'.self::storeName().'" would keep a refreshed pair inside a transaction on database connection "'.self::connectionName($store->getConnection()).'" too, so a rollback would lose it. Set exact.database_connection or exact.lock_store to one outside the transaction.');
-            }
+        if ($tokenWritesInTransaction && $store instanceof DatabaseStore && $store->getConnection()->transactionLevel() > 0) {
+            throw new ExactConfigurationException('The Exact tokens are written inside an open transaction, and the cache store "'.self::storeName().'" would keep a refreshed pair inside a transaction on database connection "'.self::connectionName($store->getConnection()).'" too, so a rollback would lose it. Set exact.database_connection or exact.lock_store to one outside the transaction.');
         }
 
         if ($tokenWritesInTransaction && $store instanceof ArrayStore && ! app()->runningUnitTests()) {

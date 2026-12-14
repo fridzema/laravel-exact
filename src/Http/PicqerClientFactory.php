@@ -207,14 +207,17 @@ final class PicqerClientFactory
     /**
      * The turn of this request. When the lock backend fails the request is refused: sent
      * without the lock, it could run parallel to another one and draw a refusal from Exact.
+     * So is a turn taken inside a transaction, which other processes cannot see.
      *
-     * @throws ExactConfigurationException when the store cannot lock at all
+     * @throws ExactConfigurationException when the store cannot lock at all, or would lock
+     *                                     inside an open transaction
      * @throws ExactTransportException when other requests keep the turn too long, or the
      *                                 lock backend fails; this request was not sent
      */
     private static function waitForTurn(string $sequence): Lock
     {
         try {
+            ExactCache::assertLocksOutsideTransactions();
             $lock = ExactCache::lockProvider()->lock("exact:request:{$sequence}", self::requestLockSeconds());
             $lock->block(self::requestWait());
         } catch (ExactConfigurationException $exception) {
