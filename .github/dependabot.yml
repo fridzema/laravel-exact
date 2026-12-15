@@ -10,8 +10,14 @@ updates:
       interval: "weekly"
     labels:
       - "dependencies"
+    # One pull request per week instead of one per dependency.
+    groups:
+      actions:
+        patterns:
+          - "*"
+    # Wait a week after a release, so a compromised version can be pulled first.
     cooldown:
-      default-days: 1
+      default-days: 7
 
   - package-ecosystem: "composer"
     directory: "/"
@@ -19,5 +25,11 @@ updates:
       interval: "weekly"
     labels:
       - "dependencies"
+    # One pull request per week instead of one per dependency.
+    groups:
+      composer:
+        patterns:
+          - "*"
+    # Wait a week after a release, so a compromised version can be pulled first.
     cooldown:
-      default-days: 1
+      default-days: 7

@@ -1,0 +1,305 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Weekly, because the package ships no lock file: a new Laravel or picqer release, or a
+  # new security advisory, can break an install without a commit here.
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Direct runs and runs called from the release workflow get separate groups: a called
+# run reports event_name as the caller's event (workflow_dispatch), so a release can
+# neither cancel nor be cancelled by a push or pull request run.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  static:
+    name: Style, static analysis and audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          coverage: none
+
+      - name: Validate composer.json
+        run: composer validate --strict --no-check-lock
+
+      - name: Install dependencies
+        run: composer update --prefer-stable --prefer-dist --no-interaction --no-progress
+
+      - name: Check code style
+        run: vendor/bin/pint --test
+
+      - name: Static analysis
+        run: vendor/bin/phpstan --error-format=github
+
+      - name: Audit production dependencies
+        run: composer audit --no-dev
+
+  docs:
+    name: Documentation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The lowest supported PHP version, so every example parses on all of them.
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: none
+
+      - name: Check links and PHP examples
+        run: php .github/scripts/check-docs.php
+
+  workflows:
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Dependabot does not update this image: bump the digest by hand.
+      - name: actionlint
+        uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 # 1.7.12
+        with:
+          args: -color
+
+      - name: zizmor
+        run: pipx run zizmor==1.33.1 --format=github .github
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  tests:
+    name: P${{ matrix.php }} - L${{ matrix.laravel }} - ${{ matrix.stability }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.6', '8.5', '8.4', '8.3']
+        laravel: ['13.*', '12.*']
+        stability: [prefer-lowest, prefer-stable]
+        # Laravel 12's own code raises PHP 8.6 deprecations; Laravel 13 is tested on 8.6.
+        exclude:
+          - php: '8.6'
+            laravel: '12.*'
+        include:
+          - laravel: '13.*'
+            testbench: '11.*'
+          - laravel: '12.*'
+            testbench: '10.*'
+          # Released test tools do not declare PHP 8.6 yet; the suite runs on it.
+          - php: '8.6'
+            composer-flags: --ignore-platform-req=php+
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: dom, curl, libxml, mbstring, zip, pcntl, pdo, sqlite, pdo_sqlite, bcmath, intl, fileinfo, iconv
+          coverage: none
+
+      - name: Setup problem matchers
+        run: |
+          echo "::add-matcher::$RUNNER_TOOL_CACHE/php.json"
+          echo "::add-matcher::$RUNNER_TOOL_CACHE/phpunit.json"
+
+      - name: Install dependencies
+        env:
+          LARAVEL: ${{ matrix.laravel }}
+          TESTBENCH: ${{ matrix.testbench }}
+          STABILITY: ${{ matrix.stability }}
+          COMPOSER_FLAGS: ${{ matrix.composer-flags }}
+        run: |
+          composer require "laravel/framework:$LARAVEL" "orchestra/testbench:$TESTBENCH" --no-interaction --no-update
+          # shellcheck disable=SC2086 # COMPOSER_FLAGS is empty or one flag
+          composer update "--$STABILITY" --prefer-dist --no-interaction --no-progress $COMPOSER_FLAGS
+
+      - name: List installed dependencies
+        run: composer show -D
+
+      - name: Execute tests
+        run: composer test -- --ci
+
+  coverage:
+    name: Coverage and mutation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          extensions: dom, curl, libxml, mbstring, zip, pcntl, pdo, sqlite, pdo_sqlite, bcmath, intl, fileinfo, iconv
+          coverage: pcov
+
+      - name: Install dependencies
+        run: composer update --prefer-stable --prefer-dist --no-interaction --no-progress
+
+      - name: Line coverage
+        run: vendor/bin/pest --exclude-group=integration --coverage --min=100 --ci
+
+      # Runs even when coverage falls short, so one run reports both numbers.
+      - name: Mutation testing
+        if: ${{ !cancelled() }}
+        run: vendor/bin/pest --exclude-group=integration --mutate --path=src --covered-only --parallel --min=75 --ci
+
+  # The package against Redis, Postgres, worker processes and a fake Exact server. The
+  # services are always there, so a skipped or empty run fails.
+  integration:
+    name: Integration - Redis 7, Postgres 17, processes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: exact
+          POSTGRES_PASSWORD: exact
+          POSTGRES_DB: exact_it
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U exact -d exact_it"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: exact_it
+      DB_USERNAME: exact
+      DB_PASSWORD: exact
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          extensions: dom, curl, libxml, mbstring, zip, pcntl, posix, pdo, pdo_pgsql, pgsql, sqlite, pdo_sqlite, bcmath, intl, fileinfo
+          coverage: none
+
+      - name: Install dependencies
+        run: composer update --prefer-stable --prefer-dist --no-interaction --no-progress
+
+      - name: Execute integration tests
+        run: composer test:integration -- --ci --fail-on-skipped --fail-on-empty-test-suite
+
+  consumer-install:
+    name: Install into a fresh Laravel ${{ matrix.laravel }} app
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: tests
+    strategy:
+      fail-fast: false
+      matrix:
+        laravel: ['13', '12']
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: package
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          coverage: none
+
+      - name: Create a Laravel app and install the package from this commit
+        env:
+          LARAVEL: ${{ matrix.laravel }}
+        run: |
+          composer create-project "laravel/laravel:^$LARAVEL.0" app --prefer-dist --no-interaction
+          cd app
+          composer config repositories.local '{"type": "path", "url": "../package", "options": {"symlink": false}}'
+          composer require "fridzema/laravel-exact:*@dev" -W --no-interaction
+          php artisan vendor:publish --tag=exact-config --no-interaction
+          php artisan vendor:publish --tag=exact-migrations --no-interaction
+          php artisan migrate --no-interaction --force
+          php artisan list exact | grep -q 'exact:connect'
+          php artisan route:list --name=exact.callback | grep -q 'exact/callback'
+
+  # The one check to require on main: it runs for every change, docs included, and fails
+  # when any job above did not succeed.
+  ci-passed:
+    name: CI passed
+    if: ${{ always() }}
+    needs: [static, docs, workflows, tests, coverage, integration, consumer-install]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Check every job
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error::A job ended with '$result'"
+              exit 1
+            fi
+          done

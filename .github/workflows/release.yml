@@ -19,20 +19,23 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The full test matrix (and any other job in run-tests.yml) must pass before release.
-  tests:
+  # Every CI job (style, static analysis, audit, docs, tests, coverage and integration)
+  # must pass on this exact commit before it is tagged.
+  ci:
     if: github.ref == 'refs/heads/main'
     permissions:
       contents: read
-    uses: ./.github/workflows/run-tests.yml
+    # GitHub's newer $/ syntax is not understood by actionlint 1.7.12 yet.
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
 
   release:
+    name: Tag and publish
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [tests]
+    needs: [ci]
     if: github.ref == 'refs/heads/main'
     permissions:
-      contents: write
+      contents: write # push the tag and create the GitHub release
 
     env:
       VERSION: ${{ inputs.version }}
@@ -40,39 +43,18 @@ jobs:
 
     steps:
       - name: Checkout the candidate commit
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          # Kept: the tag step below pushes with this token.
+          persist-credentials: true
 
       - name: Check the version and the changelog
         run: |
           [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "Not a version: $VERSION"; exit 1; }
           if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then echo "Tag $VERSION already exists"; exit 1; fi
           grep -q "^## ${VERSION} - " CHANGELOG.md || { echo "CHANGELOG.md has no '## ${VERSION} - <date>' section"; exit 1; }
-
-      - name: Setup PHP
-        uses: shivammathur/setup-php@v2
-        with:
-          php-version: '8.5'
-          coverage: none
-
-      - name: Install dependencies
-        run: composer update --prefer-stable --prefer-dist --no-interaction
-
-      - name: Validate and audit
-        run: |
-          composer validate --strict
-          composer audit --no-dev
-
-      - name: Check code style
-        run: vendor/bin/pint --test
-
-      - name: Static analysis
-        run: vendor/bin/phpstan --error-format=github
-
-      - name: Tests
-        run: composer test -- --ci
 
       - name: Tag the candidate commit
         run: |
@@ -97,9 +79,11 @@ jobs:
           test -s release-notes.md
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.version }}
-          name: ${{ inputs.version }}
-          body_path: release-notes.md
-          prerelease: ${{ contains(inputs.version, '-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$VERSION" == *-* ]]; then
+            gh release create "$VERSION" --verify-tag --title "$VERSION" --notes-file release-notes.md --prerelease
+          else
+            gh release create "$VERSION" --verify-tag --title "$VERSION" --notes-file release-notes.md
+          fi
