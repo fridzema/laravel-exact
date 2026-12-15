@@ -62,30 +62,67 @@ function doctorDatabaseStore(?string $data, ?string $locks): void
 }
 
 /**
- * Token storage on a connection that reports $driver and answers the session-offset query
- * with $offset seconds, but only when it is asked on the writer. Everything else runs on
- * an in-memory SQLite database.
+ * Token storage on a connection that reports $driver and whose session runs in $timezone:
+ * it answers the UNIX_TIMESTAMP comparisons of the timezone check as MySQL would, but only
+ * when it is asked on the writer. Everything else runs on an in-memory SQLite database.
  */
-function doctorSessionOffset(string $driver, int $offset): void
+function doctorSessionTimezone(string $driver, string $timezone): void
 {
     config()->set('database.connections.doctor_mysql', ['driver' => $driver, 'database' => ':memory:', 'prefix' => '']);
     config()->set('exact.database_connection', 'doctor_mysql');
 
-    DB::extend('doctor_mysql', fn (array $config, string $name): SQLiteConnection => new class(new PDO('sqlite::memory:'), [...$config, 'name' => $name], $offset) extends SQLiteConnection
+    DB::extend('doctor_mysql', fn (array $config, string $name): SQLiteConnection => new class(new PDO('sqlite::memory:'), [...$config, 'name' => $name], $timezone) extends SQLiteConnection
     {
         /**
          * @param  array<string, mixed>  $config
          */
-        public function __construct(PDO $pdo, array $config, private readonly int $offset)
+        public function __construct(PDO $pdo, array $config, private readonly string $timezone)
         {
             parent::__construct($pdo, ':memory:', '', $config);
         }
 
         public function scalar($query, $bindings = [], $useReadPdo = true): mixed
         {
-            return str_contains($query, 'TIMESTAMPDIFF') && $useReadPdo === false ? $this->offset : parent::scalar($query, $bindings, $useReadPdo);
+            if ($useReadPdo !== false || ! preg_match_all("/UNIX_TIMESTAMP\('([^']+)'\) = (\d+)/", $query, $checks, PREG_SET_ORDER)) {
+                return parent::scalar($query, $bindings, $useReadPdo);
+            }
+
+            foreach ($checks as [, $wallClock, $timestamp]) {
+                if (CarbonImmutable::parse($wallClock, $this->timezone)->getTimestamp() !== (int) $timestamp) {
+                    return 0;
+                }
+            }
+
+            return 1;
         }
     });
+}
+
+/**
+ * A repository that hands out a stored pair on the doctor's own read and throws a
+ * RuntimeException on every read after it.
+ */
+function doctorFailingAfterFirstRead(): TokenRepository
+{
+    return new class implements TokenRepository
+    {
+        private int $reads = 0;
+
+        public function get(string $name): ?StoredTokens
+        {
+            if ($this->reads++ > 0) {
+                throw new RuntimeException('doctor-db-down');
+            }
+
+            return new StoredTokens('access', 'refresh', CarbonImmutable::now()->addMinutes(10));
+        }
+
+        public function store(string $name, StoredTokens $tokens): void {}
+
+        public function markDisconnected(string $name, string $error): void {}
+
+        public function forget(string $name): void {}
+    };
 }
 
 function doctorPlainRepository(): TokenRepository
@@ -255,17 +292,18 @@ it('skips the database timezone on drivers other than MySQL and MariaDB', functi
     expect($output)->not->toContain('database timezone');
 });
 
-it('requires a MySQL or MariaDB session in UTC, read on the writer', function (string $driver, int $offset, string $line): void {
-    doctorSessionOffset($driver, $offset);
+it('requires a MySQL or MariaDB session in UTC all year, read on the writer', function (string $driver, string $timezone, string $line): void {
+    doctorSessionTimezone($driver, $timezone);
 
     [, $output] = doctorRun();
 
     expect($output)->toContain($line);
 })->with([
-    'MySQL in UTC' => ['mysql', 0, '[ok] database timezone: database connection "doctor_mysql" runs in UTC'],
-    'MariaDB in UTC' => ['mariadb', 0, '[ok] database timezone: database connection "doctor_mysql" runs in UTC'],
-    'MySQL an hour ahead' => ['mysql', 3600, "[fail] database timezone: database connection \"doctor_mysql\" runs 3600 s off UTC; set 'timezone' => '+00:00' on it"],
-    'MariaDB two hours behind' => ['mariadb', -7200, "[fail] database timezone: database connection \"doctor_mysql\" runs -7200 s off UTC; set 'timezone' => '+00:00' on it"],
+    'MySQL in UTC' => ['mysql', 'UTC', '[ok] database timezone: database connection "doctor_mysql" runs in UTC'],
+    'MariaDB at +00:00' => ['mariadb', '+00:00', '[ok] database timezone: database connection "doctor_mysql" runs in UTC'],
+    'MySQL an hour ahead' => ['mysql', '+01:00', "[fail] database timezone: database connection \"doctor_mysql\" does not run in UTC all year; set 'timezone' => '+00:00' on it"],
+    'MariaDB two hours behind' => ['mariadb', '-02:00', "[fail] database timezone: database connection \"doctor_mysql\" does not run in UTC all year; set 'timezone' => '+00:00' on it"],
+    'MySQL in UTC in January only' => ['mysql', 'Europe/London', "[fail] database timezone: database connection \"doctor_mysql\" does not run in UTC all year; set 'timezone' => '+00:00' on it"],
 ]);
 
 it('skips the SQL checks of a custom repository without a table and reports how it stores', function (Closure $repository, string $line): void {
@@ -366,9 +404,40 @@ it('fails --online with the exception class and status, never the answer', funct
         ->not->toContain('doctor-marker')
         ->and($exitCode)->toBe(1);
 })->with([
-    'a gateway page' => ['<html>doctor-marker</html>', 502, '[fail] online default: Exact did not answer (ExactTransportException, HTTP 502)'],
-    'a refusal page' => ['<html>doctor-marker</html>', 403, '[fail] online default: Exact did not answer (ExactRejectedException, HTTP 403)'],
-    'a refusal in JSON' => [['error' => ['message' => ['value' => 'doctor-marker']]], 403, '[fail] online default: Exact did not answer (ExactRejectedException, HTTP 403)'],
+    'a gateway page' => ['<html>doctor-marker</html>', 502, '[fail] online default: the current/Me call failed (ExactTransportException, HTTP 502)'],
+    'a refusal page' => ['<html>doctor-marker</html>', 403, '[fail] online default: the current/Me call failed (ExactRejectedException, HTTP 403)'],
+    'a refusal in JSON' => [['error' => ['message' => ['value' => 'doctor-marker']]], 403, '[fail] online default: the current/Me call failed (ExactRejectedException, HTTP 403)'],
+]);
+
+it('fails --online on any exception by its class, after every earlier line', function (): void {
+    app()->instance(TokenRepository::class, doctorFailingAfterFirstRead());
+    Http::fake();
+
+    [$exitCode, $output] = doctorRun(['--online' => true]);
+
+    expect($output)->toContain('[ok] connection default: configured')
+        ->toContain('[warn] lock store: "array" can lock, but in one process only')
+        ->toContain('[warn] token repository: Fridzema\Exact\Tokens\TokenRepository@anonymous stores unconditionally')
+        ->toContain('[ok] tokens default: connected')
+        ->toContain('[fail] online default: the current/Me call failed (RuntimeException)')
+        ->not->toContain('doctor-db-down')
+        ->and($exitCode)->toBe(1);
+    Http::assertNothingSent();
+});
+
+it('fails configuration that refuses every call', function (string $key, mixed $value, string $line): void {
+    doctorConnect();
+    config()->set($key, $value);
+
+    [$exitCode, $output] = doctorRun();
+
+    expect($output)->toContain($line)
+        ->toContain('[ok] tokens default: connected')
+        ->and($exitCode)->toBe(1);
+})->with([
+    'a timeout of 0' => ['exact.timeout', 0, '[fail] connections: exact.timeout must be a positive number of seconds.'],
+    'a negative request wait' => ['exact.request_wait', -1, '[fail] connections: exact.request_wait must be zero or more seconds.'],
+    'a default that names no connection' => ['exact.default', 'doctor-missing', '[fail] connections: exact.default names no configured connection'],
 ]);
 
 it('fails a token repository that cannot be built instead of crashing', function (): void {

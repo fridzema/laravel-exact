@@ -9,6 +9,7 @@ use Fridzema\Exact\ConnectionConfig;
 use Fridzema\Exact\ExactManager;
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Exceptions\ExactException;
+use Fridzema\Exact\Http\PicqerClientFactory;
 use Fridzema\Exact\Models\ExactConnectionRecord;
 use Fridzema\Exact\Support\ExactCache;
 use Fridzema\Exact\Tokens\ConditionalTokenRepository;
@@ -84,11 +85,20 @@ final class DoctorCommand extends Command
 
     /**
      * Every entry of exact.connections must parse; the ones that do are checked further.
+     * The timeout, the request wait and the default connection must allow a call at all.
      *
      * @return list<ConnectionConfig>
      */
     private function connections(): array
     {
+        foreach ([PicqerClientFactory::timeout(...), PicqerClientFactory::requestWait(...)] as $setting) {
+            try {
+                $setting();
+            } catch (ExactConfigurationException $exception) {
+                $this->add('fail', 'connections', $exception->getMessage());
+            }
+        }
+
         $connections = config('exact.connections');
 
         if (! is_array($connections) || $connections === []) {
@@ -106,6 +116,13 @@ final class DoctorCommand extends Command
             } catch (ExactConfigurationException $exception) {
                 $this->add('fail', "connection {$name}", $exception->getMessage());
             }
+        }
+
+        // The same fallback as ExactManager::defaultConnection(), which needs the repository.
+        $default = config('exact.default');
+
+        if (! ConnectionConfig::exists(is_string($default) && $default !== '' ? $default : 'default')) {
+            $this->add('fail', 'connections', 'exact.default names no configured connection');
         }
 
         return $configs;
@@ -221,7 +238,10 @@ final class DoctorCommand extends Command
 
     /**
      * The token instants are stored as UTC wall clocks and read on the writer, whose
-     * MySQL or MariaDB session must then run in UTC. Other drivers are not checked.
+     * MySQL or MariaDB session must then run in UTC all year. A wall clock in January and
+     * one in July must both read as UTC: a zone such as Europe/London matches UTC in
+     * winter only. This works for named zones and SYSTEM without the timezone tables.
+     * Other drivers are not checked.
      */
     private function databaseTimezone(EloquentTokenRepository $tokens): void
     {
@@ -232,7 +252,7 @@ final class DoctorCommand extends Command
                 return;
             }
 
-            $offset = $connection->scalar('SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW())', [], false);
+            $utc = $connection->scalar("SELECT UNIX_TIMESTAMP('2026-01-15 12:00:00') = 1768478400 AND UNIX_TIMESTAMP('2026-07-15 12:00:00') = 1784116800", [], false);
         } catch (Throwable $exception) {
             $this->add('fail', 'database timezone', 'reading the session timezone threw '.$exception::class);
 
@@ -240,12 +260,11 @@ final class DoctorCommand extends Command
         }
 
         $subject = "database connection \"{$connection->getName()}\"";
-        $seconds = is_numeric($offset) ? (int) $offset : null;
 
-        if ($seconds === 0) {
+        if (is_numeric($utc) && (int) $utc === 1) {
             $this->add('ok', 'database timezone', "{$subject} runs in UTC");
         } else {
-            $this->add('fail', 'database timezone', "{$subject} runs ".($seconds === null ? 'an unknown offset' : "{$seconds} s")." off UTC; set 'timezone' => '+00:00' on it");
+            $this->add('fail', 'database timezone', "{$subject} does not run in UTC all year; set 'timezone' => '+00:00' on it");
         }
     }
 
@@ -332,10 +351,11 @@ final class DoctorCommand extends Command
         try {
             $manager->connection($name)->get('current/Me', ['$select' => 'CurrentDivision']);
             $this->add('ok', "online {$name}", 'Exact answered current/Me');
-        } catch (ExactException $exception) {
+        } catch (Throwable $exception) {
             // The message may quote Exact's answer, so only its class and status are shown.
-            $status = $exception->getCode() === 0 ? '' : ', HTTP '.$exception->getCode();
-            $this->add('fail', "online {$name}", 'Exact did not answer ('.class_basename($exception).$status.')');
+            // Any throwable is caught: the lines are printed only at the end.
+            $status = $exception instanceof ExactException && $exception->getCode() !== 0 ? ', HTTP '.$exception->getCode() : '';
+            $this->add('fail', "online {$name}", 'the current/Me call failed ('.class_basename($exception).$status.')');
         }
     }
 
