@@ -6,6 +6,7 @@ use Carbon\CarbonImmutable;
 use Fridzema\Exact\ConnectionConfig;
 use Fridzema\Exact\Events\ExactRateLimited;
 use Fridzema\Exact\ExactConnection;
+use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Exceptions\ExactRateLimitedException;
 use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Facades\Exact;
@@ -17,9 +18,12 @@ use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Sleep;
 use Picqer\Financials\Exact\Connection;
 
@@ -170,6 +174,17 @@ it('passes a job through when limits are unknown or reset', function (): void {
     RespectExactRateLimits::for('default', 1)->handle(new FakeQueuedJob, $next);
 
     expect($passed)->toBe(2);
+});
+
+it('refuses a job for a connection that is not configured', function (): void {
+    $nextCalled = false;
+
+    $thrown = thrownBy(fn () => RespectExactRateLimits::for('missing', 1)->handle(new FakeQueuedJob, function () use (&$nextCalled): void {
+        $nextCalled = true;
+    }));
+
+    expect($thrown)->toBeInstanceOf(ExactConfigurationException::class)
+        ->and($nextCalled)->toBeFalse();
 });
 
 it('still returns the answer when the rate limits cannot be stored', function (): void {
@@ -348,6 +363,31 @@ it('skips and reports an observation it cannot merge when requests run in parall
         ExactCache::lockProvider()->lock('exact:rate-limits-lock:'.rateLimitApp().':1', 60)->get();
     }, LockTimeoutException::class],
 ]);
+
+it('skips and reports an observation whose merge lock would be taken inside a transaction', function (): void {
+    config()->set('exact.sequential_requests', false);
+    Schema::create('cache', function (Blueprint $table): void {
+        $table->string('key')->primary();
+        $table->mediumText('value');
+        $table->integer('expiration');
+    });
+    Schema::create('cache_locks', function (Blueprint $table): void {
+        $table->string('key')->primary();
+        $table->string('owner');
+        $table->integer('expiration');
+    });
+    config()->set('cache.stores.rate-limits-db', ['driver' => 'database', 'connection' => 'testing', 'table' => 'cache', 'lock_table' => 'cache_locks']);
+    config()->set('exact.lock_store', 'rate-limits-db');
+    Exceptions::fake();
+    Http::fake(['*' => Http::response(['d' => ['results' => [['ID' => 'a']]]], 200, limitHeaders(5, CarbonImmutable::now()->addSeconds(30)))]);
+
+    $rows = DB::transaction(fn (): array => Exact::connection()->get('crm/Accounts'));
+
+    expect($rows)->toBe([['ID' => 'a']])
+        ->and(Exact::connection()->rateLimits()->minutelyRemaining)->toBeNull();
+    Exceptions::assertReportedCount(1);
+    Exceptions::assertReported(ExactConfigurationException::class);
+});
 
 it('takes no merge lock while requests run one at a time', function (): void {
     FailingLockStore::install('rate-limits-failing', 'exact:rate-limits-lock:');

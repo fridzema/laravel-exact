@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Fridzema\Exact\RateLimits;
 
+use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Support\ExactCache;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Psr\Http\Message\ResponseInterface;
@@ -17,9 +18,13 @@ use Psr\Http\Message\ResponseInterface;
 final class RateLimitStore
 {
     /**
+     * Lock timeouts, transaction refusals and cache errors propagate and skip this
+     * observation: the caller reports them.
+     *
      * @param  string  $app  the connection's ConnectionConfig::sequenceKey()
      *
-     * @throws LockTimeoutException when another merge keeps the lock; this observation is skipped
+     * @throws LockTimeoutException when another merge keeps the lock
+     * @throws ExactConfigurationException when the merge lock would be taken inside an open transaction
      */
     public function record(string $app, int $division, ResponseInterface $response): void
     {
@@ -33,8 +38,10 @@ final class RateLimitStore
         $merge = fn () => $this->merge($app, $division, $minutely, $daily);
 
         // With sequential requests, the request lock already serialises an app's merges.
-        // Parallel requests take a merge lock, or one answer could overwrite another.
+        // Parallel requests take a merge lock, or one answer could overwrite another. A
+        // lock taken inside an open transaction would hold other workers at the database.
         if (config('exact.sequential_requests', true) === false) {
+            ExactCache::assertLocksOutsideTransactions();
             ExactCache::lockProvider()->lock("exact:rate-limits-lock:{$app}:{$division}", 5)->block(2, $merge);
 
             return;
