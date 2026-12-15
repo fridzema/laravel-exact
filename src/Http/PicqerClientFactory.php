@@ -9,6 +9,7 @@ use Fridzema\Exact\Exceptions\ExactRejectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Support\ExactCache;
+use Fridzema\Exact\Tokens\StoredTokens;
 use GuzzleHttp\Client;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Contracts\Cache\Lock;
@@ -180,22 +181,7 @@ final class PicqerClientFactory
             $body->rewind();
         }
 
-        $data = json_decode($json, true);
-
-        if (! is_array($data)) {
-            return false;
-        }
-
-        foreach (['access_token', 'refresh_token'] as $key) {
-            if (! is_string($data[$key] ?? null) || $data[$key] === '') {
-                return false;
-            }
-        }
-
-        $lifetime = $data['expires_in'] ?? null;
-
-        return (is_int($lifetime) && $lifetime > 0)
-            || (is_string($lifetime) && preg_match('/^\d+$/', $lifetime) === 1 && (int) $lifetime > 0);
+        return StoredTokens::fromTokenAnswer(json_decode($json, true)) !== null;
     }
 
     /**

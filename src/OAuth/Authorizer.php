@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Fridzema\Exact\OAuth;
 
-use Carbon\CarbonImmutable;
 use Fridzema\Exact\ConnectionConfig;
 use Fridzema\Exact\Exceptions\ExactException;
 use Fridzema\Exact\Exceptions\ExactRejectedException;
@@ -49,21 +48,17 @@ final class Authorizer
 
         try {
             $response = self::post($client, $config, $code);
-        } catch (ExactException|GuzzleException $exception) {
-            // Raised by the client's own middleware: the request was refused or the answer was unusable.
-            if ($exception instanceof ExactTransportException) {
-                $status = $exception->getCode();
+        } catch (ExactTransportException $exception) {
+            // Raised by the client's own middleware, and thrown as it is, except after a 2xx
+            // without a usable pair: Exact may already have used the code, so the outcome is
+            // Unknown, not the NotSent the middleware reports. Never quote or chain that
+            // answer: it may hold half a token pair.
+            $status = $exception->getCode();
 
-                // Never quote or chain this: it may hold half a token pair.
-                throw $status >= 200 && $status < 300
-                    ? new ExactTransportException('Exact answered without a token pair.', $status)
-                    : $exception;
-            }
-
-            if ($exception instanceof ExactException) {
-                throw $exception;
-            }
-
+            throw $status >= 200 && $status < 300
+                ? new ExactTransportException('Exact answered without a token pair.', $status)
+                : $exception;
+        } catch (GuzzleException) {
             // A transfer failure only: any other error is a bug and propagates as it is.
             // Guzzle's message can carry the request address and body, so it is not chained.
             throw new ExactTransportException('Exact could not be reached.');
@@ -92,25 +87,13 @@ final class Authorizer
             );
         }
 
-        $accessToken = $data['access_token'] ?? null;
-        $refreshToken = $data['refresh_token'] ?? null;
-        $lifetime = self::lifetime($data['expires_in'] ?? null);
-
-        if (! is_string($accessToken) || $accessToken === ''
-            || ! is_string($refreshToken) || $refreshToken === ''
-            || $lifetime === null) {
-            // Never quote this answer: it may hold half a token pair.
-            throw new ExactTransportException('Exact answered without a token pair.', $status);
-        }
-
-        return new StoredTokens(
-            accessToken: $accessToken,
-            refreshToken: $refreshToken,
-            expiresAt: CarbonImmutable::now()->addSeconds($lifetime),
-        );
+        // Never quote this answer: it may hold half a token pair.
+        return StoredTokens::fromTokenAnswer($data)
+            ?? throw new ExactTransportException('Exact answered without a token pair.', $status);
     }
 
     /**
+     * @throws ExactException when the client's own middleware refuses the request or its answer
      * @throws GuzzleException when Exact cannot be reached
      */
     private static function post(Client $client, ConnectionConfig $config, string $code): ResponseInterface
@@ -126,15 +109,6 @@ final class Authorizer
             'http_errors' => false,
             'headers' => ['Accept' => 'application/json'],
         ]);
-    }
-
-    private static function lifetime(mixed $value): ?int
-    {
-        if (is_string($value) && preg_match('/^\d+$/', $value) === 1) {
-            $value = (int) $value;
-        }
-
-        return is_int($value) && $value > 0 ? $value : null;
     }
 
     /**
