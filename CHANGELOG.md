@@ -2,6 +2,20 @@
 
 All notable changes to `laravel-exact` will be documented in this file.
 
+## v0.1.0-alpha.5 - 2026-12-15
+
+### Changed (may break code written against alpha.4)
+
+- `ExactTokenRefreshed` now fires after the credential lock is released, still before the waiting request is sent. A listener that throws is reported, not thrown, so it can no longer fail the refresh or the request.
+- `RateLimitStore::record()` and `get()` take the Exact app (`ConnectionConfig::sequenceKey()`, the base URL plus client ID) and the division, and the cache key is `exact:rate-limits:{app}:{division}`. Connections of the same app now share quota. Counters kept by alpha.4 are ignored and expire within a day.
+- `ExactRateLimitedException::$limit` and `ExactRateLimited::$limit` can be `'unknown'`: a 429 without rate-limit headers used to be reported as `'minutely'`. A `Retry-After` header on a 429, in seconds or as an HTTP-date, is honoured, also on the token endpoint: `retryAt` is the later of the window's reset and `Retry-After`. For `'unknown'` there is no window: `retryAt` is `Retry-After`, or 60 seconds from now without it.
+- `RespectExactRateLimits` throws `ExactConfigurationException` for a connection that is not configured or whose configuration is invalid. It used to pass the job through without throttling.
+
+### Added
+
+- `php artisan exact:doctor` checks the configuration, the lock store, the token storage and the stored tokens, and prints one `[ok]`, `[warn]` or `[fail]` line per check. It exits 1 when any line is a fail. With `--online` it also asks Exact for `current/Me` on every connected connection; without it nothing is sent. For a custom `TokenRepository` it skips the table and timezone checks and reports `[ok]` when the repository implements `ConditionalTokenRepository`, else `[warn]`. It never prints a token, an authorization code, a response body or the stored last error.
+- Rate-limit counters are merged monotonically: an answer that arrives late can no longer overwrite newer counters. With `sequential_requests` off, each merge takes its own short rate-limit merge lock and waits up to 2 seconds for it. A merge that cannot take it in time, or whose `database` lock store would take it inside an open transaction, is skipped and reported.
+
 ## v0.1.0-alpha.4 - 2026-12-15
 
 ### Changed (may break code written against alpha.3)

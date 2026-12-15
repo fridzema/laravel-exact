@@ -15,7 +15,7 @@ final class ExactRateLimited
     use Dispatchable;
 
     /**
-     * @param  'minutely'|'daily'  $limit
+     * @param  'minutely'|'daily'|'unknown'  $limit
      */
     public function __construct(
         public readonly string $connection,

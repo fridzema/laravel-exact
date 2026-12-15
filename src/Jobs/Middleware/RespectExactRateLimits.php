@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace Fridzema\Exact\Jobs\Middleware;
 
 use Carbon\CarbonImmutable;
+use Fridzema\Exact\ConnectionConfig;
+use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\RateLimits\RateLimitStore;
 
 /**
  * Queue job middleware: puts a job back on the queue until the limit resets when the
- * division has fewer calls left than the job needs. Never sleeps.
+ * division has fewer calls left than the job needs. Never sleeps. The connection must be
+ * configured and its configuration valid, or the job fails with ExactConfigurationException.
  *
  *     public function middleware(): array
  *     {
@@ -29,9 +32,14 @@ final class RespectExactRateLimits
         return new self($connection, $division, max(1, $expectedCalls));
     }
 
+    /**
+     * @throws ExactConfigurationException when the connection is not configured or its configuration is invalid
+     */
     public function handle(object $job, callable $next): mixed
     {
-        $limits = app(RateLimitStore::class)->get($this->connection, $this->division);
+        // Counters are kept per Exact app, which connections with other names may share.
+        $app = ConnectionConfig::fromConfig($this->connection)->sequenceKey();
+        $limits = app(RateLimitStore::class)->get($app, $this->division);
 
         $resetAt = match (true) {
             $limits->dailyExhausted($this->expectedCalls) => $limits->dailyResetAt,

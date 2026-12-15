@@ -181,20 +181,39 @@ final class ErrorTranslator
         );
     }
 
+    /**
+     * A 429 from the API or from the token endpoint. It names the window that is used up
+     * when its headers show one, and retries no sooner than Retry-After allows.
+     */
     private function rateLimited(ResponseInterface $response, ?Throwable $exception, RequestOutcome $outcome = RequestOutcome::Refused): ExactRateLimitedException
     {
         $daily = RateLimitHeaders::daily($response);
         $minutely = RateLimitHeaders::minutely($response);
+        $retryAfter = RateLimitHeaders::retryAfter($response);
 
         if ($daily !== null && $daily['remaining'] === 0) {
-            $retryAt = RateLimitHeaders::moment($daily['reset']);
+            $retryAt = self::later(RateLimitHeaders::moment($daily['reset']), $retryAfter);
 
             return new ExactRateLimitedException("Exact's daily limit is used up until {$retryAt->toIso8601String()}.", $retryAt, 'daily', $exception, $outcome);
         }
 
-        $retryAt = $minutely === null ? CarbonImmutable::now()->addMinute() : RateLimitHeaders::moment($minutely['reset']);
+        if ($minutely !== null) {
+            $retryAt = self::later(RateLimitHeaders::moment($minutely['reset']), $retryAfter);
 
-        return new ExactRateLimitedException("Exact's minute limit is used up until {$retryAt->toIso8601String()}.", $retryAt, 'minutely', $exception, $outcome);
+            return new ExactRateLimitedException("Exact's minute limit is used up until {$retryAt->toIso8601String()}.", $retryAt, 'minutely', $exception, $outcome);
+        }
+
+        $retryAt = $retryAfter ?? CarbonImmutable::now()->addMinute();
+
+        return new ExactRateLimitedException("Exact refused the request for its rate limit until {$retryAt->toIso8601String()}.", $retryAt, 'unknown', $exception, $outcome);
+    }
+
+    /**
+     * The window's reset, unless Retry-After asks to wait longer.
+     */
+    private static function later(CarbonImmutable $reset, ?CarbonImmutable $retryAfter): CarbonImmutable
+    {
+        return $retryAfter !== null && $retryAfter->greaterThan($reset) ? $retryAfter : $reset;
     }
 
     /**
