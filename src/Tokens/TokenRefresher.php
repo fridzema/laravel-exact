@@ -110,14 +110,6 @@ final class TokenRefresher
     }
 
     /**
-     * @see CredentialLock::seconds()
-     */
-    public static function lockSeconds(): int
-    {
-        return CredentialLock::seconds();
-    }
-
-    /**
      * Runs under the credential lock, before picqer decides whether to refresh.
      */
     public function reload(Connection $picqer): void

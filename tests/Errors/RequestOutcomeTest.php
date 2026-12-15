@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Fridzema\Exact\ConnectionConfig;
+use Fridzema\Exact\Exceptions\ExactException;
 use Fridzema\Exact\Exceptions\ExactRejectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Exceptions\RequestOutcome;
@@ -296,4 +297,8 @@ it('sends the write when the credential lock cannot be released after a refresh'
     expect(Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']))->toBe(['ID' => 'a'])
         ->and(outcomeBusinessPosts())->toBe(1)
         ->and(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('new-refresh');
+});
+
+it('reports Unknown for a plain ExactException, so an unclassified failure is never taken as safe to resend', function (): void {
+    expect((new ExactException('unclassified'))->outcome())->toBe(RequestOutcome::Unknown);
 });

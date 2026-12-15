@@ -217,3 +217,33 @@ it('stops the waiting request when picqer holds no token pair to store', functio
         ->and($picqer->getTokenExpires())->toBe(0)
         ->and(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('old-refresh');
 });
+
+it('refuses an unreadable token answer without quoting it or sending the request', function (): void {
+    storeTokens('old-access', 'old-refresh', 5);
+    Http::fake([TOKEN_URL => Http::response('not json: secret-token-body', 200)]);
+
+    try {
+        fetchAccounts();
+        $this->fail('Expected a transport exception.');
+    } catch (ExactTransportException $exception) {
+        expect($exception->outcome())->toBe(RequestOutcome::NotSent)
+            ->and($exception->getMessage())->toBe('Exact answered a token request without a usable token pair.')
+            ->and((string) $exception)->not->toContain('secret-token-body');
+    }
+
+    expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('old-refresh');
+    Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), 'crm/Accounts'));
+});
+
+it('stores no pair that picqer received without loading the stored pair first', function (): void {
+    storeTokens('stored-access', 'stored-refresh', 600);
+    $picqer = new Connection;
+    $picqer->setAccessToken('stray-access');
+    $picqer->setRefreshToken('stray-refresh');
+    $picqer->setTokenExpires(time() + 600);
+
+    expect(fn () => (new TokenRefresher('default', app(TokenRepository::class)))->persist($picqer))
+        ->toThrow(ExactTransportException::class, 'was connected again while its tokens were being refreshed');
+    expect($picqer->getAccessToken())->toBeNull()
+        ->and(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('stored-refresh');
+});

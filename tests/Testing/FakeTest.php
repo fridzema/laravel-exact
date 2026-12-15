@@ -8,6 +8,7 @@ use Fridzema\Exact\Exceptions\ExactRejectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Testing\ExactResponse;
+use Fridzema\Exact\Tokens\InMemoryTokenRepository;
 use Illuminate\Support\Facades\Http;
 
 it('lets an app test Exact code with Exact::fake and Http::fake only', function (): void {
@@ -69,4 +70,12 @@ it('builds a rate-limited response that maps to ExactRateLimitedException', func
         expect($exception->limit)->toBe('minutely')
             ->and($exception->retryAt->equalTo($reset))->toBeTrue();
     }
+});
+
+it('does not create a record when a connection it does not hold is marked disconnected', function (): void {
+    $tokens = new InMemoryTokenRepository;
+
+    $tokens->markDisconnected('unknown', 'invalid_grant');
+
+    expect($tokens->get('unknown'))->toBeNull();
 });

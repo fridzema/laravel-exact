@@ -7,11 +7,14 @@ use Fridzema\Exact\Tests\Support\FailingLockStore;
 use Fridzema\Exact\Tokens\InMemoryTokenRepository;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
+use Illuminate\Cache\ArrayLock;
+use Illuminate\Cache\ArrayStore;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\SQLiteConnection;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -217,6 +220,31 @@ it('fails a lock store whose test lock does not work', function (): void {
         ->and($exitCode)->toBe(1);
 });
 
+it('fails a lock store that refuses its test lock', function (): void {
+    doctorConnect();
+    Cache::extend('doctor-busy', fn () => Cache::repository(new class extends ArrayStore
+    {
+        public function lock($name, $seconds = 0, $owner = null): ArrayLock
+        {
+            return new class($this, $name, $seconds, $owner) extends ArrayLock
+            {
+                public function acquire(): bool
+                {
+                    return false;
+                }
+            };
+        }
+    }));
+    config()->set('cache.stores.doctor-busy', ['driver' => 'doctor-busy']);
+    config()->set('exact.lock_store', 'doctor-busy');
+
+    [$exitCode, $output] = doctorRun();
+
+    expect($output)->toContain('[fail] lock store: "doctor-busy" could not take a test lock')
+        ->not->toContain('could not take a test lock (')
+        ->and($exitCode)->toBe(1);
+});
+
 it('checks the data and lock connections of a database lock store independently', function (?string $data, ?string $locks, bool $dataShared, bool $locksShared): void {
     doctorDatabaseStore($data, $locks);
 
@@ -283,6 +311,17 @@ it('fails when the exact_connections table is missing', function (): void {
 
     expect($output)->toContain('[fail] token table: exact_connections is missing on database connection "testing"; publish and run the migration')
         ->toContain('[fail] tokens default: reading the stored tokens threw Illuminate\Database\QueryException')
+        ->and($exitCode)->toBe(1);
+});
+
+it('fails the token table and timezone checks when the token database cannot be reached', function (): void {
+    config()->set('database.connections.doctor_unreachable', ['driver' => 'mysql', 'host' => '127.0.0.1', 'port' => 1, 'database' => 'exact', 'username' => 'exact', 'password' => '']);
+    config()->set('exact.database_connection', 'doctor_unreachable');
+
+    [$exitCode, $output] = doctorRun();
+
+    expect($output)->toContain('[fail] token table: checking exact_connections threw ')
+        ->toContain('[fail] database timezone: reading the session timezone threw ')
         ->and($exitCode)->toBe(1);
 });
 

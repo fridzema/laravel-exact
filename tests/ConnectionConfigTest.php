@@ -135,6 +135,7 @@ it('accepts an https base_url without a path', function (string $baseUrl, string
     'loopback address' => ['http://127.0.0.1:8791', 'http://127.0.0.1:8791'],
     'localhost' => ['http://localhost', 'http://localhost'],
     'IPv6 loopback' => ['http://[::1]:8791', 'http://[::1]:8791'],
+    'empty, as EXACT_BASE_URL= gives' => ['', 'https://start.exactonline.nl'],
 ]);
 
 it('refuses a base_url that is not an https host', function (string $baseUrl): void {
