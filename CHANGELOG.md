@@ -2,6 +2,16 @@
 
 All notable changes to `laravel-exact` will be documented in this file.
 
+## v0.1.0-beta.1 - 2026-12-15
+
+### Added
+
+- `Fridzema\Exact\Support\OData` for values pasted into a `$filter`, since Exact has no parameter binding. `OData::string()` wraps a value in single quotes and doubles each single quote. `OData::guid()` returns a `guid'…'` literal for a canonical GUID and throws `InvalidArgumentException` for anything else.
+- `guides/writes-and-outcomes.md`: record an attempt and a correlation value before a write, act on `outcome()`, reconcile after `Unknown` (no, one or several matches), and avoid repeated errors that count toward Exact's error limit.
+- `guides/deployment.md`: the lock store topology, the token database connection, queues and Horizon, Telescope and HTTP events, one Exact app and user per connection, custom token repositories, `exact:doctor`, and `RefreshDatabase` in tests.
+- `UPGRADING.md`: the steps from alpha.3 to alpha.4, from alpha.4 to alpha.5 and from alpha.5 to beta.1.
+- A compatibility policy in the README: what the public API is, what raw picqer access guarantees, and how breaking changes are announced during the beta.
+
 ## v0.1.0-alpha.5 - 2026-12-15
 
 ### Changed (may break code written against alpha.4)
