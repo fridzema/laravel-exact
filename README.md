@@ -21,7 +21,7 @@ Connect a Laravel app to [Exact Online](https://www.exact.com/) with safe OAuth,
 ## Requirements
 
 - PHP 8.3+
-- Laravel 12 or 13
+- Laravel 12.77+ or 13.46+
 - A cache store that every web and queue process shares, for the OAuth state, the refresh lock and the rate limits: redis, database or memcached. A file store only works on a single server. The array store only works in tests: `exact:connect` and the connect route refuse it elsewhere.
 
 ## Install

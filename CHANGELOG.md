@@ -26,6 +26,7 @@ All notable changes to `laravel-exact` will be documented in this file.
 - A 4xx answer from the token endpoint during a refresh, other than `invalid_grant` and 429, throws `ExactTransportException` with outcome `NotSent`. alpha.3 threw `ExactRejectedException`, or `ExactNotConnectedException` for a 401. A 429 still throws `ExactRateLimitedException`, now with outcome `NotSent`.
 - Exceptions for a failed token request, `ExactNotConnectedException` for `invalid_grant` included, no longer carry a previous exception: the request and its answer hold credentials.
 - `StoredTokens` and `ExactConnectionRecord` instants (`expiresAt`, `connectedAt`, `refreshedAt`, `disconnectedAt` and their columns) come back as `CarbonImmutable` in the UTC timezone instead of the application timezone. The instants are the same; formatting one without `setTimezone()` shows UTC. `exact:status` prints them as ISO-8601 with the offset, in `app.timezone`.
+- The package now requires Laravel 12.77 or 13.46 and later, the versions its CI tests. Before, a `database` lock store failed on Laravel 12.0–12.21.
 
 ### Added
 
