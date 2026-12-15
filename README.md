@@ -2,7 +2,7 @@
 
 Connect a Laravel app to [Exact Online](https://www.exact.com/) with safe OAuth, encrypted tokens, one token refresh at a time, clear exceptions and rate limits that never block a worker. Every API endpoint stays reachable through the ~400 entity models of [`picqer/exact-php-client`](https://github.com/picqer/exact-php-client), which this package uses underneath.
 
-> Status: 0.x. The API can still change before 1.0.
+> Status: 0.x. The API can still change before 1.0; [Compatibility](#compatibility) says how.
 
 ## Why this package
 
@@ -178,6 +178,8 @@ Only `NotSent` makes it safe to send the same request again as it is. `Refused` 
 
 `NotSent` after a token problem means no business request went out; the token request itself may have reached Exact. A credential lock that could not be had in time also reports `NotSent`. `refresh()` makes no business request, so its "request was not sent" message only means the refresh was not sent.
 
+[guides/writes-and-outcomes.md](guides/writes-and-outcomes.md) shows a write you can always account for: an attempt recorded before sending, a job that acts on each outcome, and a reconciliation after `Unknown`, a killed worker included.
+
 ## Rate limits
 
 Exact allows a number of calls per minute and per day, per app and division. The package reads the limits from every response and keeps them in the cache, so every worker sees them. Add the job middleware to jobs that call Exact:
@@ -212,6 +214,8 @@ Two settings matter for this:
 A custom `TokenRepository` takes part automatically: the package holds the locks around every call to `store()`, `markDisconnected()` and `forget()` that changes credentials. Its `get()` must read from storage every time, not from memory. A repository that only implements `TokenRepository` stores unconditionally: implement `Fridzema\Exact\Tokens\ConditionalTokenRepository` (`replace()`) to get the atomic replacement above. The package cannot see the transactions of a custom repository, so its `store()` must be durable when it returns and must not run inside a transaction the caller can roll back. `exact:doctor` skips its table and timezone checks for a custom repository and reports `[ok]` when it implements `ConditionalTokenRepository`, or `[warn]` that it stores unconditionally when it does not.
 
 Run `php artisan exact:doctor` to check this setup. It prints one `[ok]`, `[warn]` or `[fail]` line per check (connections, lock store, token storage, stored tokens, connections that share an Exact app) and exits 1 when any check fails. `--online` also asks Exact for `current/Me` on every connected connection; without it nothing is sent. It never prints a token or a response body.
+
+[guides/deployment.md](guides/deployment.md) shows the configuration: a redis or database lock store, the token connection, queues and Horizon.
 
 ## Keep the connection alive
 
@@ -274,6 +278,34 @@ The manager is bound as a scoped instance: each request and each queued job star
 - The OAuth code exchange runs through the package's own HTTP client, so Laravel's `ResponseReceived` event is not fired for it and Telescope and similar listeners do not record the token pair. `RequestSending` listeners still see the token request body (code and client secret): do not log request bodies for the token endpoint.
 
 Report security issues as described in [SECURITY.md](SECURITY.md).
+
+## Guides
+
+- [Writes and outcomes](guides/writes-and-outcomes.md): record a write before it is sent, act on `outcome()`, and reconcile after `Unknown`.
+- [Deployment](guides/deployment.md): the lock store, the token connection, queues and Horizon, Telescope, one connection per Exact app and user, custom token repositories, `exact:doctor` and tests.
+- [Upgrading](UPGRADING.md): the steps from one release to the next.
+
+## Compatibility
+
+The package is in beta. Its public API is what this README documents:
+
+- the `Exact` facade and the `ExactConnection` methods;
+- the exceptions, their documented properties and `outcome()`, and `RequestOutcome`;
+- the events;
+- `TokenRepository` and `ConditionalTokenRepository`, with the `StoredTokens` they exchange;
+- `RespectExactRateLimits`;
+- `OData`;
+- `ExactResponse`, for your tests;
+- the commands;
+- the config keys and their environment variables.
+
+What each `RequestOutcome` case means, as [Was the request sent?](#was-the-request-sent) describes it, is part of that API. A failure that starts to report another outcome is a breaking change.
+
+Classes marked `@internal`, and classes this README does not name, carry no promise. They can change in any release.
+
+Raw picqer clients from `picqer()`, `call()` and `model()` carry picqer's guarantees only, for the `picqer/exact-php-client` versions that `composer.json` allows. Wrap their calls in `call()` to get this package's exceptions and their `outcome()`. A raw client does not receive a pair that the wrapper's `refresh()` stores until its own token expires or reloads: fetch a fresh one after a refresh.
+
+During the beta, a breaking change comes only with a line under "Changed (may break …)" in [CHANGELOG.md](CHANGELOG.md). [UPGRADING.md](UPGRADING.md) has the steps. Semantic versioning applies from 1.0.
 
 ## Develop the package
 
