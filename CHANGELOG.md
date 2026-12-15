@@ -40,6 +40,7 @@ All notable changes to `laravel-exact` will be documented in this file.
 - A refresh keeps the credential lock from the token request to the write.
 - `exact:disconnect` removes a connection whose stored tokens no longer decrypt, for example after an `APP_KEY` change. Other calls on such a connection still fail with Laravel's `DecryptException` until it is disconnected and connected again.
 - Chained refreshed pairs are recovered in order.
+- A rate-limited `get()` inside `call()` fires `ExactRateLimited` once, not twice.
 
 ### Upgrade from alpha.3
 

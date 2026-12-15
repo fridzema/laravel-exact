@@ -309,7 +309,8 @@ final class ExactConnection
 
             $translated = $this->errors->translate($exception, $this->config->name, $this->context);
 
-            if ($translated instanceof ExactRateLimitedException) {
+            // A nested run() already reported the exception it hands back through translate().
+            if ($translated instanceof ExactRateLimitedException && ! self::inChain($exception, $translated)) {
                 $request = $this->errors->failedRequest($exception);
                 $division = $request instanceof RequestInterface ? Endpoint::tryParse($request->getUri())?->division : null;
 
@@ -320,6 +321,20 @@ final class ExactConnection
         } finally {
             $this->context->end();
         }
+    }
+
+    /**
+     * Whether $exception is $needle or wraps it.
+     */
+    private static function inChain(Throwable $exception, Throwable $needle): bool
+    {
+        for ($current = $exception; $current !== null; $current = $current->getPrevious()) {
+            if ($current === $needle) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

@@ -172,6 +172,17 @@ it('attributes a rate-limited request to the division it was sent to', function 
     expect($divisions)->toBe([null, 2]);
 });
 
+it('fires ExactRateLimited once for a rate-limited get() inside call()', function (): void {
+    Event::fake([ExactRateLimited::class]);
+    Http::fake(['*' => Http::response('', 429)]);
+    $connection = Exact::connection();
+
+    expect(fn () => $connection->call(fn (): array => $connection->get('crm/Accounts')))
+        ->toThrow(ExactRateLimitedException::class);
+
+    Event::assertDispatchedTimes(ExactRateLimited::class, 1);
+});
+
 it('records no counters for a request without a division', function (): void {
     $now = CarbonImmutable::now()->startOfSecond();
     Http::fakeSequence()->push(['d' => []], 200, limitHeaders(59, $now->addSeconds(50)));
