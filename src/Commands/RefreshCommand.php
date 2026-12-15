@@ -6,6 +6,7 @@ namespace Fridzema\Exact\Commands;
 
 use Fridzema\Exact\ExactManager;
 use Fridzema\Exact\Exceptions\ExactException;
+use Fridzema\Exact\Tokens\TokenRefresher;
 use Illuminate\Console\Command;
 
 /**
@@ -24,9 +25,10 @@ final class RefreshCommand extends Command
     public function handle(ExactManager $manager): int
     {
         $name = ConnectionArgument::name($this, $manager);
+        $force = $this->option('force') === true;
 
         try {
-            $refreshed = $manager->connection($name)->refresh($this->option('force') === true);
+            $refreshed = $manager->connection($name)->refresh($force);
         } catch (ExactException $exception) {
             $this->error($exception->getMessage());
 
@@ -35,8 +37,9 @@ final class RefreshCommand extends Command
 
         if ($refreshed) {
             $this->info("Refreshed the tokens of Exact connection \"{$name}\".");
-        } elseif ($this->option('force') === true) {
-            $this->info("No refresh was sent for Exact connection \"{$name}\": Exact only issues a new token pair 570 seconds after the previous one, and an earlier request may be refused. Try again later.");
+        } elseif ($force) {
+            $seconds = TokenRefresher::MIN_SECONDS_BETWEEN_PAIRS;
+            $this->info("No refresh was sent for Exact connection \"{$name}\": Exact only issues a new token pair {$seconds} seconds after the previous one, and an earlier request may be refused. Try again later.");
         } else {
             $this->info("The tokens of Exact connection \"{$name}\" are still valid; nothing to refresh.");
         }

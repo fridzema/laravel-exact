@@ -26,10 +26,10 @@ use Throwable;
 final class TokenRefresher
 {
     /** Exact refuses, and may punish, a token request for a pair younger than this. */
-    public const MIN_SECONDS_BETWEEN_PAIRS = 570;
+    public const int MIN_SECONDS_BETWEEN_PAIRS = 570;
 
     /** The only token lifetime whose issuance can be derived from the expiry. */
-    private const SUPPORTED_LIFETIME = 600;
+    private const int SUPPORTED_LIFETIME = 600;
 
     private ?Lock $lock = null;
 
