@@ -21,7 +21,8 @@ use Throwable;
  * picqer installs the new pair on itself before persist() and sends the waiting request
  * with it after persist() returns, so persist() throws to stop that request. persist()
  * keeps the new pair in TokenRecovery before it writes it, and reload() stores a kept
- * pair before anything else.
+ * pair before anything else. The refresh event is dispatched from unlock(), after the
+ * credential lock is released.
  */
 final class TokenRefresher
 {

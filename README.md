@@ -134,7 +134,7 @@ Every exception extends `Fridzema\Exact\Exceptions\ExactException`.
 | `ExactNotConnectedException` | No tokens, disconnected, refresh token refused (`invalid_grant`), or a 401 | Connect again |
 | `ExactRejectedException` | Exact refused the request: a 4xx, or a 5xx with an Exact message on a read. `$e->status`, `$e->exactMessage` | Fix the request; nothing was created or changed |
 | `ExactTransportException` | Timeout, connection failure, an answer that cannot be read, a 5xx without a message, **any 5xx on a write**, or a 1xx or 3xx answer to a write. `$e->exactMessage`. Also when a request waited too long for its turn or for the token lock, when the lock store fails, or when tokens cannot be stored locally; the message then says it was not sent | Check `outcome()`. `Unknown`: check before retrying a write |
-| `ExactRateLimitedException` | 429. `$e->retryAt`, `$e->limit` (`minutely` or `daily`) | Retry after `retryAt` |
+| `ExactRateLimitedException` | 429. `$e->retryAt`, `$e->limit` (`minutely`, `daily` or `unknown`) | Retry after `retryAt` |
 | `ExactConfigurationException` | Missing credentials, an invalid `base_url`, `timeout` or `request_wait`, a malformed division, a division or address that is not allowed, a cache store that cannot lock or keep the OAuth state or a refreshed pair | Fix the configuration |
 
 `$e->exactMessage` is Exact's own message, such as `Verplicht: Artikelgroep`, or empty when Exact sent none. It never contains a page from a proxy or gateway; the status and a short excerpt of such an answer are in `getMessage()`. Exact sends validation errors as 400 or 500. A 500 on a write is still reported as `ExactTransportException`, because a 5xx does not prove that Exact stored nothing; show `exactMessage` and check before sending the write again.
@@ -174,7 +174,7 @@ Only `NotSent` makes it safe to send the same request again as it is. `Refused` 
 
 ## Rate limits
 
-Exact allows a number of calls per minute and per day, per division. The package reads the limits from every response and keeps them in the cache, so every worker sees them. Add the job middleware to jobs that call Exact:
+Exact allows a number of calls per minute and per day, per app and division. The package reads the limits from every response and keeps them in the cache, so every worker sees them. Add the job middleware to jobs that call Exact:
 
 ```php
 use Fridzema\Exact\Jobs\Middleware\RespectExactRateLimits;
@@ -185,9 +185,9 @@ public function middleware(): array
 }
 ```
 
-When fewer calls are left than the job needs, the job is released until the limit resets (the daily reset when the day is used up, otherwise the minute reset). A 429 throws `ExactRateLimitedException` and fires `ExactRateLimited`.
+When fewer calls are left than the job needs, the job is released until the limit resets (the daily reset when the day is used up, otherwise the minute reset). A 429 throws `ExactRateLimitedException` and fires `ExactRateLimited`. `retryAt` is the later of the window's reset and the `Retry-After` header (seconds or an HTTP-date), also for a 429 from the token endpoint; with neither it is a minute from now. `$e->limit` is `daily` when no daily calls are left, `minutely` when the answer has minute headers, and `unknown` when it has neither. `RespectExactRateLimits` throws `ExactConfigurationException` when the connection name is not configured.
 
-Limits are kept per division, and the counters and the event use the division of the request itself, not the connection's default: a call made with `->division(7654321)` is counted against 7654321. A call without a division, such as `current/Me`, records no counters and fires the event with `division` null.
+Limits are kept per Exact app (the same base URL and client ID) and division, so connections of one app share their quota. Counters from several answers are merged: a late answer never overwrites newer counters. The counters and the event use the division of the request itself, not the connection's default: a call made with `->division(7654321)` is counted against 7654321. A call without a division, such as `current/Me`, records no counters and fires the event with `division` null.
 
 ## Many workers
 
@@ -204,6 +204,8 @@ Two settings matter for this:
 - **`EXACT_DB_CONNECTION`** (`database_connection`) names the database connection of the `exact_connections` table. Add a separate entry to `config/database.php` with the same credentials as your main connection, so token writes commit on their own and a rollback in your code cannot undo a refreshed pair. It must be a writer. Run the migration with the same value set. With the default (null) the tokens use your default connection, and a token write inside an open transaction is refused unless an independent shared store keeps the pair. The OAuth callback refuses to store a first pair inside a transaction. On MySQL and MariaDB the token connection's session must use UTC (`'timezone' => '+00:00'` on that connection): the package writes UTC wall clocks, and `timestamp` columns convert from the session time zone.
 
 A custom `TokenRepository` takes part automatically: the package holds the locks around every call to `store()`, `markDisconnected()` and `forget()` that changes credentials. Its `get()` must read from storage every time, not from memory. A repository that only implements `TokenRepository` stores unconditionally: implement `Fridzema\Exact\Tokens\ConditionalTokenRepository` (`replace()`) to get the atomic replacement above. The package cannot see the transactions of a custom repository, so its `store()` must be durable when it returns and must not run inside a transaction the caller can roll back.
+
+Run `php artisan exact:doctor` to check this setup. It prints one `[ok]`, `[warn]` or `[fail]` line per check (connections, lock store, token storage, stored tokens, connections that share an Exact app) and exits 1 when any check fails. `--online` also asks Exact for `current/Me` on every connected connection; without it nothing is sent. It never prints a token or a response body.
 
 ## Keep the connection alive
 
@@ -223,7 +225,7 @@ Listen to `ExactDisconnected` to tell someone to run `exact:connect` again.
 | Event | Fired when |
 |---|---|
 | `ExactConnected` | The callback stored a new token pair |
-| `ExactTokenRefreshed` | A refresh stored a new token pair |
+| `ExactTokenRefreshed` | A refresh stored a new token pair. It fires after the credential lock is released; a listener that throws is reported, not thrown |
 | `ExactDisconnected` | Exact refused the refresh token |
 | `ExactRateLimited` | Exact answered 429 (`division` is null for calls without one) |
 
