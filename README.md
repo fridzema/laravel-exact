@@ -296,6 +296,7 @@ The package is in beta. Its public API is what this README documents:
 - `RespectExactRateLimits`;
 - `OData`;
 - `ExactResponse`, for your tests;
+- the route names `exact.connect` and `exact.callback`, and the callback path `/{routes.prefix}/callback/{connection}`: every app registered at Exact has it as its redirect URI;
 - the commands;
 - the config keys and their environment variables.
 
