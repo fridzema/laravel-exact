@@ -356,14 +356,34 @@ it('asks Exact for current/Me on each connected connection with --online', funct
     Http::assertSent(fn (Request $request): bool => str_contains(urldecode($request->url()), 'current/Me?$select=CurrentDivision'));
 });
 
-it('fails --online with the package message when Exact refuses', function (): void {
+it('fails --online with the exception class and status, never the answer', function (mixed $body, int $status, string $line): void {
     doctorConnect();
-    Http::fake(['https://start.exactonline.nl/api/v1/current/Me*' => Http::response(['error' => ['message' => ['value' => 'Forbidden for this user.']]], 403)]);
+    Http::fake(['https://start.exactonline.nl/api/v1/current/Me*' => Http::response($body, $status)]);
 
     [$exitCode, $output] = doctorRun(['--online' => true]);
 
-    expect($output)->toContain('[fail] online default: Exact rejected the request (HTTP 403): Forbidden for this user.')
+    expect($output)->toContain($line)
+        ->not->toContain('doctor-marker')
         ->and($exitCode)->toBe(1);
+})->with([
+    'a gateway page' => ['<html>doctor-marker</html>', 502, '[fail] online default: Exact did not answer (ExactTransportException, HTTP 502)'],
+    'a refusal page' => ['<html>doctor-marker</html>', 403, '[fail] online default: Exact did not answer (ExactRejectedException, HTTP 403)'],
+    'a refusal in JSON' => [['error' => ['message' => ['value' => 'doctor-marker']]], 403, '[fail] online default: Exact did not answer (ExactRejectedException, HTTP 403)'],
+]);
+
+it('fails a token repository that cannot be built instead of crashing', function (): void {
+    config()->set('exact.token_repository', 'Doctor\Missing\TokenRepository');
+    Http::fake();
+
+    [$exitCode, $output] = doctorRun(['--online' => true]);
+
+    expect($output)->toContain('[fail] token repository: cannot be built (ExactConfigurationException)')
+        ->toContain('[ok] connection default: configured')
+        ->not->toContain('token table')
+        ->not->toContain('database timezone')
+        ->not->toContain('tokens default')
+        ->and($exitCode)->toBe(1);
+    Http::assertNothingSent();
 });
 
 it('stays offline without --online', function (): void {

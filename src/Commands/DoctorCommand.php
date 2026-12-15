@@ -28,8 +28,8 @@ use Throwable;
 /**
  * Checks the configuration, the lock store, the token storage and the stored tokens of
  * every connection, and with --online asks Exact. It prints one status line per check,
- * never a token, an authorization code, a response body or the stored last error. An
- * exception from outside the package is shown by its class only.
+ * never a token, an authorization code, a response body or the stored last error. Only
+ * configuration messages are shown in full; any other exception by its class only.
  */
 final class DoctorCommand extends Command
 {
@@ -40,25 +40,30 @@ final class DoctorCommand extends Command
     /** @var list<array{'ok'|'warn'|'fail', string, string}> */
     private array $rows = [];
 
-    public function handle(ExactManager $manager, TokenRepository $tokens): int
+    public function handle(): int
     {
         $this->rows = [];
         $configs = $this->connections();
         $this->lockStore();
+        $tokens = $this->tokenRepository();
+        $connected = [];
 
         if ($tokens instanceof EloquentTokenRepository) {
             $this->tokenConnection();
             $this->tokenTable($tokens);
             $this->databaseTimezone($tokens);
-        } else {
+        } elseif ($tokens !== null) {
             $this->customRepository($tokens);
         }
 
-        $connected = [];
+        // ExactManager needs the repository as well, so it is built only once that works.
+        if ($tokens !== null) {
+            $default = $this->laravel->make(ExactManager::class)->defaultConnection();
 
-        foreach ($configs as $config) {
-            if ($this->storedTokens($tokens, $config->name, $manager->defaultConnection())) {
-                $connected[] = $config->name;
+            foreach ($configs as $config) {
+                if ($this->storedTokens($tokens, $config->name, $default)) {
+                    $connected[] = $config->name;
+                }
             }
         }
 
@@ -66,7 +71,7 @@ final class DoctorCommand extends Command
 
         if ($this->option('online') === true) {
             foreach ($connected as $name) {
-                $this->online($manager, $name);
+                $this->online($this->laravel->make(ExactManager::class), $name);
             }
         }
 
@@ -244,6 +249,20 @@ final class DoctorCommand extends Command
         }
     }
 
+    /**
+     * The bound repository, or null when exact.token_repository cannot be built.
+     */
+    private function tokenRepository(): ?TokenRepository
+    {
+        try {
+            return $this->laravel->make(TokenRepository::class);
+        } catch (Throwable $exception) {
+            $this->add('fail', 'token repository', 'cannot be built ('.class_basename($exception).')');
+
+            return null;
+        }
+    }
+
     private function customRepository(TokenRepository $tokens): void
     {
         $class = get_debug_type($tokens);
@@ -314,7 +333,9 @@ final class DoctorCommand extends Command
             $manager->connection($name)->get('current/Me', ['$select' => 'CurrentDivision']);
             $this->add('ok', "online {$name}", 'Exact answered current/Me');
         } catch (ExactException $exception) {
-            $this->add('fail', "online {$name}", $exception->getMessage());
+            // The message may quote Exact's answer, so only its class and status are shown.
+            $status = $exception->getCode() === 0 ? '' : ', HTTP '.$exception->getCode();
+            $this->add('fail', "online {$name}", 'Exact did not answer ('.class_basename($exception).$status.')');
         }
     }
 
