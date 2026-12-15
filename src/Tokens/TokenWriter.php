@@ -23,7 +23,7 @@ final class TokenWriter
      */
     public static function store(TokenRepository $tokens, string $name, StoredTokens $pair): void
     {
-        self::attempt(static fn () => $tokens->store($name, $pair));
+        retry(self::ATTEMPTS, static fn () => $tokens->store($name, $pair));
     }
 
     /**
@@ -43,25 +43,6 @@ final class TokenWriter
             return true;
         }
 
-        return self::attempt(static fn (): bool => $tokens->replace($name, $expected, $pair));
-    }
-
-    /**
-     * @template T
-     *
-     * @param  callable(): T  $write
-     * @return T
-     */
-    private static function attempt(callable $write): mixed
-    {
-        for ($attempt = 1; ; $attempt++) {
-            try {
-                return $write();
-            } catch (Throwable $exception) {
-                if ($attempt >= self::ATTEMPTS) {
-                    throw $exception;
-                }
-            }
-        }
+        return retry(self::ATTEMPTS, static fn (): bool => $tokens->replace($name, $expected, $pair));
     }
 }
