@@ -2,7 +2,7 @@
 
 A write to Exact can fail after it has left your server. Then nobody knows whether Exact stored it. This guide shows a write you can always account for: record the attempt, send it once, act on `outcome()`, and reconcile when the outcome is `Unknown`.
 
-The README explains the three outcomes under [Was the request sent?](../README.md#was-the-request-sent). The example below creates a sales invoice for a local order. The same pattern fits any `post()`.
+[Errors and rate limits](errors.md#was-the-request-sent) explains the three outcomes. The example below creates a sales invoice for a local order. The same pattern fits any `post()`.
 
 ## The rules
 
