@@ -2,7 +2,7 @@
 
 All notable changes to `laravel-exact` will be documented in this file.
 
-## v0.1.0-alpha.5 - Unreleased
+## v0.1.0-alpha.5 - 2026-12-15
 
 ### Changed (may break code written against alpha.4)
 
