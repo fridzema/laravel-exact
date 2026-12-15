@@ -88,6 +88,7 @@ Then send an authorised user to `route('exact.connect', 'default')`.
 
 ```php
 use Fridzema\Exact\Facades\Exact;
+use Fridzema\Exact\Support\OData;
 use Picqer\Financials\Exact\SalesInvoice;
 
 $exact = Exact::connection();                          // default connection and division
@@ -99,6 +100,11 @@ $account = $exact->get("crm/Accounts(guid'00000000-0000-0000-0000-000000000000')
 $created = $exact->post('crm/Accounts', ['Name' => 'Example Ltd']);
 $exact->put("crm/Accounts(guid'…')", ['Name' => 'Example Ltd.']);
 $exact->delete("crm/Accounts(guid'…')");
+
+// Values pasted into a $filter go through OData: string() quotes and escapes, guid() validates
+$contacts = $exact->get('crm/Contacts', [
+    '$filter' => 'LastName eq '.OData::string($lastName).' and Account eq '.OData::guid($accountId),
+]);
 
 // Every page of a collection, one row at a time
 foreach ($exact->lazy('logistics/Items', ['$select' => 'Code,Description']) as $item) {
