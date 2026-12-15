@@ -155,7 +155,7 @@ it('turns a token invalid_grant into NotConnected without the token answer', fun
     app(TokenRepository::class)->store('default', new StoredTokens('access', 'refresh', CarbonImmutable::now()->addSeconds(5)));
     Http::fake(['*/api/oauth2/token' => Http::response(['error' => 'invalid_grant', 'error_description' => 'refresh token refresh was revoked'], 400)]);
 
-    $exception = rescue(fn () => Exact::connection()->post('crm/Accounts', ['Name' => 'x']), fn (Throwable $e) => $e, false);
+    $exception = thrownBy(fn () => Exact::connection()->post('crm/Accounts', ['Name' => 'x']));
 
     expect($exception)->toBeInstanceOf(ExactNotConnectedException::class)
         ->and($exception->getCode())->toBe(0)
@@ -194,7 +194,7 @@ it('turns a token 429 into RateLimited for a request that was not sent', functio
         'X-RateLimit-Minutely-Reset' => (string) $reset->getTimestampMs(),
     ])]);
 
-    $exception = rescue(fn () => Exact::connection()->post('crm/Accounts', ['Name' => 'x']), fn (Throwable $e) => $e, false);
+    $exception = thrownBy(fn () => Exact::connection()->post('crm/Accounts', ['Name' => 'x']));
 
     expect($exception)->toBeInstanceOf(ExactRateLimitedException::class)
         ->and($exception->limit)->toBe('minutely')

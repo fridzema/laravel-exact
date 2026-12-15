@@ -68,11 +68,7 @@ it('keeps a refreshed pair when the caller rolls back another connection', funct
     ]);
     app(TokenRepository::class)->store('default', new StoredTokens('old-access', 'old-refresh', CarbonImmutable::now()->addSeconds(5)));
 
-    try {
-        DB::transaction(fn () => [Exact::connection()->get('crm/Accounts'), throw new RuntimeException('local')]);
-    } catch (RuntimeException) {
-        // the caller's own rollback
-    }
+    rolledBack(fn () => Exact::connection()->get('crm/Accounts'));
 
     expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('new-refresh');
 });

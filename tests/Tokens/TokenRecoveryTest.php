@@ -77,31 +77,6 @@ function recoveryStoredRefresh(): ?string
     return app(TokenRepository::class)->get('default')?->refreshToken;
 }
 
-/**
- * Run $callback in a transaction on $connection that the caller then rolls back.
- */
-function recoveryRolledBack(callable $callback, ?string $connection = null): void
-{
-    try {
-        DB::connection($connection)->transaction(function () use ($callback): void {
-            $callback();
-
-            throw new RuntimeException('caller rollback');
-        });
-    } catch (RuntimeException $exception) {
-        if ($exception->getMessage() !== 'caller rollback') {
-            throw $exception;
-        }
-    }
-}
-
-function recoveryCaught(callable $callback): ?Throwable
-{
-    return rescue(function () use ($callback): void {
-        $callback();
-    }, fn (Throwable $e): Throwable => $e, false);
-}
-
 function recoveryAssertNoSecrets(string $message): void
 {
     foreach (['old-access', 'old-refresh', 'new-access', 'new-refresh', hash_hmac('sha256', 'old-refresh', Crypt::getKey())] as $secret) {
@@ -203,7 +178,7 @@ it('heals a refresh that the caller rolled back', function (): void {
     recoverySeed();
     recoveryFakeExact();
 
-    recoveryRolledBack(fn () => Exact::connection()->get('crm/Accounts'));
+    rolledBack(fn () => Exact::connection()->get('crm/Accounts'));
 
     expect(recoveryStoredRefresh())->toBe('old-refresh');
 
@@ -219,8 +194,8 @@ it('keeps the pair when the recovery is rolled back too', function (): void {
     recoverySeed();
     recoveryFakeExact();
 
-    recoveryRolledBack(fn () => Exact::connection()->get('crm/Accounts'));
-    recoveryRolledBack(fn () => Exact::connection()->get('crm/Accounts'));
+    rolledBack(fn () => Exact::connection()->get('crm/Accounts'));
+    rolledBack(fn () => Exact::connection()->get('crm/Accounts'));
 
     expect(recoveryStoredRefresh())->toBe('old-refresh')
         ->and(ExactCache::store()->get(recoveryKey('old-refresh')))->not->toBeNull();
@@ -244,9 +219,9 @@ it('recovers a chain of pairs when a recovered pair was refreshed again and roll
         'https://start.exactonline.nl/api/v1/1/crm/Accounts*' => Http::response(['d' => ['results' => []]]),
     ]);
 
-    recoveryRolledBack(fn () => Exact::connection()->get('crm/Accounts'));
+    rolledBack(fn () => Exact::connection()->get('crm/Accounts'));
     // Recovers new, refreshes it with new-refresh, and is rolled back again.
-    recoveryRolledBack(fn () => Exact::connection()->get('crm/Accounts'));
+    rolledBack(fn () => Exact::connection()->get('crm/Accounts'));
 
     expect(recoveryStoredRefresh())->toBe('old-refresh')
         ->and(recoveryTokenRequests())->toBe(2);
@@ -270,7 +245,7 @@ it('stops before a spent token when more pairs are kept than one call stores', f
     }
     recoveryFakeExact();
 
-    $thrown = recoveryCaught(fn () => Exact::connection()->get('crm/Accounts'));
+    $thrown = thrownBy(fn () => Exact::connection()->get('crm/Accounts'));
 
     expect($thrown)->toBeInstanceOf(ExactTransportException::class)
         ->and($thrown->outcome())->toBe(RequestOutcome::NotSent)
@@ -325,7 +300,7 @@ it('reports a kept pair when storing it fails, and stores it on the next call', 
     ExactConnectionRecord::saving(fn (): bool => false);
     $raw = Exact::connection()->picqer();
 
-    $thrown = recoveryCaught(fn () => $raw->get('crm/Accounts'));
+    $thrown = thrownBy(fn () => $raw->get('crm/Accounts'));
     $translated = (new ErrorTranslator)->translate($thrown, 'default');
 
     expect($translated)->toBeInstanceOf(ExactTransportException::class)
@@ -353,7 +328,7 @@ it('says reconnection may be required when the pair can be neither kept nor stor
     recoveryFakeExact();
     ExactConnectionRecord::saving(fn (): bool => false);
 
-    $thrown = recoveryCaught(fn () => Exact::connection()->get('crm/Accounts'));
+    $thrown = thrownBy(fn () => Exact::connection()->get('crm/Accounts'));
 
     expect($thrown)->toBeInstanceOf(ExactTransportException::class)
         ->and($thrown->outcome())->toBe(RequestOutcome::NotSent)
@@ -385,7 +360,7 @@ it('drops the kept pair on exact:disconnect', function (): void {
     recoveryFakeExact();
     ExactConnectionRecord::saving(fn (): bool => false);
 
-    expect(recoveryCaught(fn () => Exact::connection()->get('crm/Accounts')))->toBeInstanceOf(ExactTransportException::class)
+    expect(thrownBy(fn () => Exact::connection()->get('crm/Accounts')))->toBeInstanceOf(ExactTransportException::class)
         ->and(ExactCache::store()->get(recoveryKey('old-refresh')))->not->toBeNull();
 
     $this->artisan('exact:disconnect', ['--force' => true])->assertSuccessful();
@@ -428,7 +403,7 @@ it('keeps the reconnect and sends nothing when the pair is replaced during recov
     $store = recoverySpyStore();
     recoverySeed();
     recoveryFakeExact();
-    recoveryRolledBack(fn () => Exact::connection()->get('crm/Accounts'));
+    rolledBack(fn () => Exact::connection()->get('crm/Accounts'));
     // Another process reconnects while this one recovers the kept pair.
     $store->onGet = function (string $key): void {
         if ($key === recoveryKey('old-refresh')) {
@@ -436,7 +411,7 @@ it('keeps the reconnect and sends nothing when the pair is replaced during recov
         }
     };
 
-    $thrown = recoveryCaught(fn () => Exact::connection()->get('crm/Accounts'));
+    $thrown = thrownBy(fn () => Exact::connection()->get('crm/Accounts'));
     $store->onGet = null;
 
     expect($thrown)->toBeInstanceOf(ExactTransportException::class)
@@ -512,8 +487,8 @@ it('refuses an array recovery store inside a transaction outside tests', functio
     $this->app['env'] = 'production';
 
     $thrown = null;
-    recoveryRolledBack(function () use (&$thrown): void {
-        $thrown = recoveryCaught(fn () => Exact::connection()->get('crm/Accounts'));
+    rolledBack(function () use (&$thrown): void {
+        $thrown = thrownBy(fn () => Exact::connection()->get('crm/Accounts'));
     });
 
     expect($thrown)->toBeInstanceOf(ExactConfigurationException::class);
@@ -527,8 +502,8 @@ it('refuses a database recovery store inside the transaction of the token writes
     recoveryFakeExact();
 
     $thrown = null;
-    recoveryRolledBack(function () use (&$thrown): void {
-        $thrown = recoveryCaught(fn () => Exact::connection()->get('crm/Accounts'));
+    rolledBack(function () use (&$thrown): void {
+        $thrown = thrownBy(fn () => Exact::connection()->get('crm/Accounts'));
     });
 
     expect($thrown)->toBeInstanceOf(ExactConfigurationException::class);
@@ -550,8 +525,8 @@ it('refuses transactional locks', function (): void {
     recoveryFakeExact();
 
     $thrown = null;
-    recoveryRolledBack(function () use (&$thrown): void {
-        $thrown = recoveryCaught(fn () => Exact::connection()->get('crm/Accounts'));
+    rolledBack(function () use (&$thrown): void {
+        $thrown = thrownBy(fn () => Exact::connection()->get('crm/Accounts'));
     }, 'recovery_locks');
 
     expect($thrown)->toBeInstanceOf(ExactConfigurationException::class)
@@ -568,7 +543,7 @@ it('refreshes inside a transaction when the tokens have their own database', fun
     recoverySeed();
     recoveryFakeExact();
 
-    recoveryRolledBack(fn () => Exact::connection()->get('crm/Accounts'));
+    rolledBack(fn () => Exact::connection()->get('crm/Accounts'));
 
     expect(recoveryStoredRefresh())->toBe('new-refresh');
 
@@ -617,7 +592,7 @@ it('reports a pair that could not be kept once the transaction holding its write
     recoveryFakeExact();
     Exceptions::fake();
 
-    recoveryRolledBack(function (): void {
+    rolledBack(function (): void {
         Exact::connection()->get('crm/Accounts');
 
         Exceptions::assertNothingReported();

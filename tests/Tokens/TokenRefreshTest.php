@@ -160,7 +160,7 @@ it('stops the waiting request when picqer holds no token pair to store', functio
     $picqer = new Connection;
     $picqer->setTokenExpires(time() + 600);
 
-    $thrown = rescue(fn () => (new TokenRefresher('default', app(TokenRepository::class)))->persist($picqer), fn (Throwable $e): Throwable => $e, false);
+    $thrown = thrownBy(fn () => (new TokenRefresher('default', app(TokenRepository::class)))->persist($picqer));
 
     expect($thrown)->toBeInstanceOf(ExactTransportException::class)
         ->and($thrown->outcome())->toBe(RequestOutcome::NotSent)

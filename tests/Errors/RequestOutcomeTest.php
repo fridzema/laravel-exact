@@ -56,7 +56,7 @@ it('reports a write as not sent when the token refresh fails first', function ()
     Http::fake(['https://start.exactonline.nl/api/oauth2/token' => Http::response(['error' => 'invalid_request'], 400)]);
     app(TokenRepository::class)->store('default', new StoredTokens('old', 'old-refresh', CarbonImmutable::now()->addSeconds(5)));
 
-    $e = rescue(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']), fn (Throwable $e) => $e, false);
+    $e = thrownBy(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']));
 
     expect($e)->toBeInstanceOf(ExactTransportException::class)
         ->and($e->outcome())->toBe(RequestOutcome::NotSent)
@@ -69,7 +69,7 @@ it('reports a 500 on a post as unknown', function (): void {
     outcomeTokens(600);
     Http::fake(['*' => Http::response('', 500)]);
 
-    $e = rescue(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']), fn (Throwable $e) => $e, false);
+    $e = thrownBy(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']));
 
     expect($e)->toBeInstanceOf(ExactTransportException::class)
         ->and($e->outcome())->toBe(RequestOutcome::Unknown);
@@ -79,7 +79,7 @@ it('reports a 400 on a post as refused', function (): void {
     outcomeTokens(600);
     Http::fake(['*' => Http::response(['error' => ['code' => '', 'message' => ['lang' => '', 'value' => 'Ongeldige waarde']]], 400)]);
 
-    $e = rescue(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']), fn (Throwable $e) => $e, false);
+    $e = thrownBy(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']));
 
     expect($e)->toBeInstanceOf(ExactRejectedException::class)
         ->and($e->outcome())->toBe(RequestOutcome::Refused);
@@ -92,7 +92,7 @@ it('reports a request lock timeout as not sent', function (): void {
     $held = ExactCache::lockProvider()->lock('exact:request:'.ConnectionConfig::fromConfig('default')->sequenceKey(), 60);
     $held->get();
 
-    $e = rescue(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']), fn (Throwable $e) => $e, false);
+    $e = thrownBy(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']));
     $held->release();
 
     expect($e)->toBeInstanceOf(ExactTransportException::class)
@@ -107,7 +107,7 @@ it('reports a credential lock timeout as not sent', function (): void {
     $held = ExactCache::lockProvider()->lock('exact:refresh:default', 600);
     $held->get();
 
-    $e = rescue(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']), fn (Throwable $e) => $e, false);
+    $e = thrownBy(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']));
     $held->release();
 
     expect($e)->toBeInstanceOf(ExactTransportException::class)
@@ -120,14 +120,14 @@ it('reports only the failing request of a callback', function (): void {
     Http::fake(['*' => Http::response(['d' => ['ID' => 'a']], 201)]);
     $held = ExactCache::lockProvider()->lock('exact:request:'.ConnectionConfig::fromConfig('default')->sequenceKey(), 60);
 
-    $e = rescue(fn () => Exact::connection()->call(function (Connection $picqer) use ($held): mixed {
+    $e = thrownBy(fn () => Exact::connection()->call(function (Connection $picqer) use ($held): mixed {
         $picqer->post('salesinvoice/SalesInvoices', '{}');
 
         config()->set('exact.request_wait', 0);
         $held->get();
 
         return $picqer->post('salesinvoice/SalesInvoices', '{}');
-    }), fn (Throwable $e) => $e, false);
+    }));
     $held->release();
 
     // The first write went out; the outcome describes the second only.
@@ -143,14 +143,14 @@ it('reports a token failure after an earlier write in the callback as not sent',
         '*' => Http::response(['d' => ['ID' => 'a']], 201),
     ]);
 
-    $e = rescue(fn () => Exact::connection()->call(function (Connection $picqer): mixed {
+    $e = thrownBy(fn () => Exact::connection()->call(function (Connection $picqer): mixed {
         $picqer->post('salesinvoice/SalesInvoices', '{}');
 
         outcomeTokens(5);
         $picqer->setTokenExpires(0);
 
         return $picqer->post('salesinvoice/SalesInvoices', '{}');
-    }), fn (Throwable $e) => $e, false);
+    }));
 
     expect($e)->toBeInstanceOf(ExactTransportException::class)
         ->and($e->outcome())->toBe(RequestOutcome::NotSent)
@@ -168,14 +168,14 @@ it('reports an unreadable token answer after an earlier write in the callback as
         '*' => Http::response(['d' => ['ID' => 'a']], 201),
     ]);
 
-    $e = rescue(fn () => Exact::connection()->call(function (Connection $picqer): mixed {
+    $e = thrownBy(fn () => Exact::connection()->call(function (Connection $picqer): mixed {
         $picqer->post('salesinvoice/SalesInvoices', '{}');
 
         outcomeTokens(5);
         $picqer->setTokenExpires(0);
 
         return $picqer->post('salesinvoice/SalesInvoices', '{}');
-    }), fn (Throwable $e) => $e, false);
+    }));
 
     // The first write was dispatched; the refresh for the second starts a new request.
     expect($e)->toBeInstanceOf(ExactTransportException::class)
@@ -197,7 +197,7 @@ it('restores the outer frame after a nested call fails at its token refresh', fu
     $exact = Exact::connection();
     $inner = null;
 
-    $outer = rescue(function () use ($exact, &$inner): mixed {
+    $outer = thrownBy(function () use ($exact, &$inner): mixed {
         return $exact->call(function (Connection $picqer) use ($exact, &$inner): mixed {
             $picqer->post('salesinvoice/SalesInvoices', '{}');
 
@@ -206,12 +206,12 @@ it('restores the outer frame after a nested call fails at its token refresh', fu
             } catch (ApiException $unreadable) {
                 // Clean up through a nested call whose refresh fails, then report the original.
                 outcomeTokens(5);
-                $inner = rescue(fn () => $exact->post('salesinvoice/SalesInvoices', ['Description' => 'undo']), fn (Throwable $e) => $e, false);
+                $inner = thrownBy(fn () => $exact->post('salesinvoice/SalesInvoices', ['Description' => 'undo']));
 
                 throw $unreadable;
             }
         });
-    }, fn (Throwable $e) => $e, false);
+    });
 
     expect($inner)->toBeInstanceOf(ExactTransportException::class)
         ->and($inner->outcome())->toBe(RequestOutcome::NotSent)
@@ -228,7 +228,7 @@ it('reports an unreadable token answer as not sent without quoting it', function
     outcomeTokens(5);
     Http::fake([OUTCOME_TOKEN_URL => Http::response('access_token=new-secret-access', 200)]);
 
-    $e = rescue(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']), fn (Throwable $e) => $e, false);
+    $e = thrownBy(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']));
 
     expect($e)->toBeInstanceOf(ExactTransportException::class)
         ->and($e->outcome())->toBe(RequestOutcome::NotSent)
@@ -244,7 +244,7 @@ it('reports an unreadable answer to a write after a refresh as unknown', functio
         '*' => Http::response('not json', 201),
     ]);
 
-    $e = rescue(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']), fn (Throwable $e) => $e, false);
+    $e = thrownBy(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']));
 
     expect($e)->toBeInstanceOf(ExactTransportException::class)
         ->and($e->outcome())->toBe(RequestOutcome::Unknown)
@@ -255,7 +255,7 @@ it('keeps only a plain OAuth error code from a token answer', function (mixed $b
     outcomeTokens(5);
     Http::fake([OUTCOME_TOKEN_URL => Http::response($body, 400)]);
 
-    $e = rescue(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']), fn (Throwable $e) => $e, false);
+    $e = thrownBy(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']));
 
     expect($e)->toBeInstanceOf(ExactTransportException::class)
         ->and($e->outcome())->toBe(RequestOutcome::NotSent)

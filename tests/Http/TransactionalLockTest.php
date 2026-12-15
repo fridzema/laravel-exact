@@ -70,7 +70,7 @@ it('refuses a request whose turn would be taken inside a transaction, before sen
 
     $thrown = null;
     DB::transaction(function () use (&$thrown): void {
-        $thrown = rescue(fn () => Exact::connection()->get('crm/Accounts'), fn (Throwable $e): Throwable => $e, false);
+        $thrown = thrownBy(fn () => Exact::connection()->get('crm/Accounts'));
     });
 
     expect($thrown)->toBeInstanceOf(ExactConfigurationException::class)

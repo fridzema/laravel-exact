@@ -28,7 +28,7 @@ it('refuses a nonpositive timeout before anything is sent', function (int $timeo
     config()->set('exact.timeout', $timeout);
     Http::fake();
 
-    $e = rescue(fn () => Exact::connection()->get('crm/Accounts'), fn (Throwable $e) => $e, false);
+    $e = thrownBy(fn () => Exact::connection()->get('crm/Accounts'));
 
     expect($e)->toBeInstanceOf(ExactConfigurationException::class)
         ->and($e->outcome())->toBe(RequestOutcome::NotSent);
@@ -40,7 +40,7 @@ it('refuses a negative request wait before anything is sent', function (): void 
     config()->set('exact.request_wait', -1);
     Http::fake();
 
-    $e = rescue(fn () => Exact::connection()->get('crm/Accounts'), fn (Throwable $e) => $e, false);
+    $e = thrownBy(fn () => Exact::connection()->get('crm/Accounts'));
 
     expect($e)->toBeInstanceOf(ExactConfigurationException::class)
         ->and($e->outcome())->toBe(RequestOutcome::NotSent);

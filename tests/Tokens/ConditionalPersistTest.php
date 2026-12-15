@@ -89,12 +89,12 @@ function conditionalPersistAssertAbandoned(mixed $exception, string $race): void
  */
 function conditionalPersistAssertNextOperation(callable $send, string $race): void
 {
-    $next = rescue($send, fn (Throwable $e): Throwable => $e, false);
+    $next = thrownBy($send);
 
     Http::assertNotSent(fn (Request $request): bool => $request->hasHeader('Authorization', 'Bearer new-access'));
 
     if ($race === 'reconnect') {
-        expect($next)->not->toBeInstanceOf(Throwable::class);
+        expect($next)->toBeNull();
         Http::assertSent(fn (Request $request): bool => str_contains($request->url(), '/api/v1/1/')
             && $request->hasHeader('Authorization', 'Bearer reconnected-access'));
         // The reconnected pair is fresh: no second token request.
@@ -191,7 +191,7 @@ it('sends with a refreshed pair that a retried write finds already stored', func
 it('abandons a refresh that lost its race and does not send the pending write', function (string $repository, string $race): void {
     conditionalPersistRefresh($repository, $race);
 
-    $thrown = rescue(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Journal' => '70']), fn (Throwable $e): Throwable => $e, false);
+    $thrown = thrownBy(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Journal' => '70']));
 
     conditionalPersistAssertAbandoned($thrown, $race);
     conditionalPersistAssertNextOperation(fn () => Exact::connection()->post('salesinvoice/SalesInvoices', ['Journal' => '70']), $race);
@@ -201,7 +201,7 @@ it('leaves a retained raw client without the pair that lost the race', function 
     conditionalPersistRefresh($repository, $race);
     $raw = Exact::connection()->picqer();
 
-    $thrown = rescue(fn () => $raw->post('salesinvoice/SalesInvoices', '{"Journal":"70"}'), fn (Throwable $e): Throwable => $e, false);
+    $thrown = thrownBy(fn () => $raw->post('salesinvoice/SalesInvoices', '{"Journal":"70"}'));
 
     // picqer wraps what its token callbacks throw; the translator hands it back unchanged.
     expect($thrown)->toBeInstanceOf(Throwable::class);
@@ -218,7 +218,7 @@ it('sends no token request when the pair it would refresh is gone', function (st
     $raw = Exact::connection()->picqer();
     app(TokenRepository::class)->forget('default');
 
-    $thrown = rescue(fn () => $raw->post('salesinvoice/SalesInvoices', '{"Journal":"70"}'), fn (Throwable $e): Throwable => $e, false);
+    $thrown = thrownBy(fn () => $raw->post('salesinvoice/SalesInvoices', '{"Journal":"70"}'));
 
     expect((new ErrorTranslator)->translate($thrown, 'default'))->toBeInstanceOf(ExactNotConnectedException::class);
     Http::assertNothingSent();
