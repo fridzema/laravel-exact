@@ -20,14 +20,10 @@ use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Psr7\Request as PsrRequest;
-use Illuminate\Cache\ArrayLock;
-use Illuminate\Cache\ArrayStore;
-use Illuminate\Cache\Repository;
 use Illuminate\Foundation\Auth\User;
 use Illuminate\Http\Client\Events\ResponseReceived;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
@@ -330,22 +326,7 @@ it('answers a sanitized 502 when the token endpoint cannot be reached', function
 function connectUseRequestLockFailure(): void
 {
     // Only the request turn fails; the credential lock around the exchange still works.
-    Cache::extend('connect-failing', fn (): Repository => new Repository(new class extends ArrayStore
-    {
-        /**
-         * @param  string  $name
-         * @param  int  $seconds
-         * @param  string|null  $owner
-         */
-        public function lock($name, $seconds = 0, $owner = null): ArrayLock
-        {
-            return str_starts_with($name, 'exact:request:')
-                ? (new FailingLockStore)->lock($name, $seconds, $owner)
-                : parent::lock($name, $seconds, $owner);
-        }
-    }));
-    config()->set('cache.stores.connect-failing', ['driver' => 'connect-failing']);
-    config()->set('exact.lock_store', 'connect-failing');
+    FailingLockStore::install('connect-failing', 'exact:request:');
 }
 
 it('answers a sanitized 502 when the request lock is unavailable', function (): void {
@@ -385,9 +366,7 @@ it('answers a sanitized 502 for a malformed success body', function (): void {
 it('fails closed with a 502 when the lock backend is down for the whole callback', function (): void {
     fakeTokenEndpoint();
     [$url] = connectLeakState();
-    Cache::extend('connect-down', fn (): Repository => new Repository(new FailingLockStore));
-    config()->set('cache.stores.connect-down', ['driver' => 'connect-down']);
-    config()->set('exact.lock_store', 'connect-down');
+    FailingLockStore::install('connect-down');
 
     $response = $this->get($url)->assertStatus(502);
 
@@ -428,22 +407,7 @@ it('does not turn a non-transport error into a connection failure', function ():
 
 function connectUseRefreshLockFailure(): void
 {
-    Cache::extend('connect-refresh-failing', fn (): Repository => new Repository(new class extends ArrayStore
-    {
-        /**
-         * @param  string  $name
-         * @param  int  $seconds
-         * @param  string|null  $owner
-         */
-        public function lock($name, $seconds = 0, $owner = null): ArrayLock
-        {
-            return str_starts_with($name, 'exact:refresh:')
-                ? (new FailingLockStore)->lock($name, $seconds, $owner)
-                : parent::lock($name, $seconds, $owner);
-        }
-    }));
-    config()->set('cache.stores.connect-refresh-failing', ['driver' => 'connect-refresh-failing']);
-    config()->set('exact.lock_store', 'connect-refresh-failing');
+    FailingLockStore::install('connect-refresh-failing', 'exact:refresh:');
 }
 
 it('refuses a token refresh with a fixed message when the credential lock backend fails', function (): void {

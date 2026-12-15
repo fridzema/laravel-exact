@@ -10,15 +10,11 @@ use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Tests\Support\FailingLockStore;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
-use Illuminate\Cache\Repository;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function (): void {
     app(TokenRepository::class)->store('default', new StoredTokens('access', 'refresh', CarbonImmutable::now()->addSeconds(600)));
-    Cache::extend('failing', fn (): Repository => new Repository(new FailingLockStore));
-    config()->set('cache.stores.failing', ['driver' => 'failing']);
-    config()->set('exact.lock_store', 'failing');
+    FailingLockStore::install('failing');
     Http::fake(['*' => Http::response(['d' => ['results' => []]])]);
 });
 
