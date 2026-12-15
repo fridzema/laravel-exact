@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Fridzema\Exact\Jobs\Middleware;
 
 use Carbon\CarbonImmutable;
+use Fridzema\Exact\ConnectionConfig;
 use Fridzema\Exact\RateLimits\RateLimitStore;
 
 /**
@@ -31,7 +32,9 @@ final class RespectExactRateLimits
 
     public function handle(object $job, callable $next): mixed
     {
-        $limits = app(RateLimitStore::class)->get($this->connection, $this->division);
+        // Counters are kept per Exact app, which connections with other names may share.
+        $app = ConnectionConfig::fromConfig($this->connection)->sequenceKey();
+        $limits = app(RateLimitStore::class)->get($app, $this->division);
 
         $resetAt = match (true) {
             $limits->dailyExhausted($this->expectedCalls) => $limits->dailyResetAt,

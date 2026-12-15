@@ -3,20 +3,21 @@
 declare(strict_types=1);
 
 use Fridzema\Exact\Http\PicqerClientFactory;
+use Fridzema\Exact\Support\ExactCache;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Picqer\Financials\Exact\ApiException;
 use Picqer\Financials\Exact\Connection;
 use Psr\Http\Message\ResponseInterface;
 
-function picqerConnection(?callable $onResponse = null): Connection
+function picqerConnection(?callable $onResponse = null, ?string $sequence = null): Connection
 {
     $connection = new Connection;
     $connection->setAccessToken('t');
     $connection->setRefreshToken('r');
     $connection->setTokenExpires(time() + 600);
     $connection->setDivision(1);
-    $connection->setClient((new PicqerClientFactory)->make($onResponse ?? static function (): void {}));
+    $connection->setClient((new PicqerClientFactory)->make($onResponse ?? static function (): void {}, sequence: $sequence));
 
     return $connection;
 }
@@ -54,4 +55,28 @@ it('calls the response callback for error responses', function (): void {
     expect(fn () => $connection->get('crm/Accounts'))->toThrow(ApiException::class);
     expect($seen)->toBe([[429, '1796995162783']])
         ->and($connection->getMinutelyLimitReset())->toBe(1796995162783);
+});
+
+it('calls the response callback while the request still holds its turn', function (): void {
+    Http::fake(['*' => Http::response(['d' => ['results' => []]])]);
+    $turn = fn (): bool => ExactCache::lockProvider()->lock('exact:request:factory-test', 1)->get();
+    $turnFree = [];
+    $connection = picqerConnection(function () use ($turn, &$turnFree): void {
+        $turnFree[] = $turn();
+    }, 'factory-test');
+
+    $connection->get('crm/Accounts');
+
+    expect($turnFree)->toBe([false])
+        ->and($turn())->toBeTrue();
+});
+
+it('gives the turn back when the response callback throws', function (): void {
+    Http::fake(['*' => Http::response(['d' => ['results' => []]])]);
+    $connection = picqerConnection(static function (): never {
+        throw new RuntimeException('callback failed');
+    }, 'factory-test');
+
+    expect(fn () => $connection->get('crm/Accounts'))->toThrow(ApiException::class, 'callback failed')
+        ->and(ExactCache::lockProvider()->lock('exact:request:factory-test', 1)->get())->toBeTrue();
 });

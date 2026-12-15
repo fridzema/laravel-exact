@@ -9,12 +9,13 @@ use Throwable;
 
 /**
  * A rate limit is used up. Retry at $retryAt. Usually Exact refused the request itself;
- * when the token request was refused first, the request was never sent.
+ * when the token request was refused first, the request was never sent. $limit is
+ * 'unknown' when the answer shows neither the minute window nor a used-up daily limit.
  */
 final class ExactRateLimitedException extends ExactException
 {
     /**
-     * @param  'minutely'|'daily'  $limit
+     * @param  'minutely'|'daily'|'unknown'  $limit
      */
     public function __construct(
         string $message,

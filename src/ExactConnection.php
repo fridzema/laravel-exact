@@ -392,11 +392,12 @@ final class ExactConnection
     }
 
     /**
-     * The last known rate limits of this division.
+     * The last known rate limits of this division, shared by every connection of the same
+     * Exact app.
      */
     public function rateLimits(): RateLimits
     {
-        return $this->rateLimits->get($this->config->name, $this->divisionNumber());
+        return $this->rateLimits->get($this->config->sequenceKey(), $this->divisionNumber());
     }
 
     private function exposedClient(): Connection
@@ -458,7 +459,7 @@ final class ExactConnection
 
                 if (is_int($division)) {
                     // Best effort: a cache outage must not turn a successful call into an error.
-                    rescue(fn () => $this->rateLimits->record($this->config->name, $division, $response));
+                    rescue(fn () => $this->rateLimits->record($this->config->sequenceKey(), $division, $response));
                 }
             },
             function (RequestInterface $request): void {
