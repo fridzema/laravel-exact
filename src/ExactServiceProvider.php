@@ -7,6 +7,7 @@ namespace Fridzema\Exact;
 use Fridzema\Exact\Commands\ConnectCommand;
 use Fridzema\Exact\Commands\DisconnectCommand;
 use Fridzema\Exact\Commands\DivisionsCommand;
+use Fridzema\Exact\Commands\DoctorCommand;
 use Fridzema\Exact\Commands\RefreshCommand;
 use Fridzema\Exact\Commands\StatusCommand;
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
@@ -28,6 +29,7 @@ final class ExactServiceProvider extends PackageServiceProvider
                 RefreshCommand::class,
                 DivisionsCommand::class,
                 DisconnectCommand::class,
+                DoctorCommand::class,
             ]);
     }
 
