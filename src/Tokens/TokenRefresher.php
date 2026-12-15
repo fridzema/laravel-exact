@@ -37,6 +37,9 @@ final class TokenRefresher
 
     private int $refreshes = 0;
 
+    /** A stored pair whose event waits for the credential lock to be released. */
+    private bool $refreshedEventPending = false;
+
     /** The refresh token of the pair reload() loaded onto picqer for the current refresh. */
     private ?string $replacing = null;
 
@@ -217,8 +220,7 @@ final class TokenRefresher
         }
 
         $this->refreshes++;
-
-        ExactTokenRefreshed::dispatch($this->connection);
+        $this->refreshedEventPending = true;
     }
 
     /**
@@ -251,7 +253,8 @@ final class TokenRefresher
     /**
      * picqer calls this in a finally block. A lock that cannot be released expires on its
      * own; the failure is reported but must not replace the refresh's own result, which
-     * says whether the waiting request was sent.
+     * says whether the waiting request was sent. The refresh event follows the release, so
+     * a listener never runs under the lock; its failure is reported the same way.
      */
     public function unlock(Connection $picqer): void
     {
@@ -259,5 +262,12 @@ final class TokenRefresher
         $this->lock = null;
 
         rescue(static fn () => $lock?->release());
+
+        $dispatch = $this->refreshedEventPending;
+        $this->refreshedEventPending = false;
+
+        if ($dispatch) {
+            rescue(fn () => ExactTokenRefreshed::dispatch($this->connection));
+        }
     }
 }

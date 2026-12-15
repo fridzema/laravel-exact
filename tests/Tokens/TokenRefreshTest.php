@@ -10,10 +10,12 @@ use Fridzema\Exact\Exceptions\ExactNotConnectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Facades\Exact;
+use Fridzema\Exact\Support\ExactCache;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRefresher;
 use Fridzema\Exact\Tokens\TokenRepository;
 use GuzzleHttp\Promise\PromiseInterface;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Event;
@@ -74,6 +76,54 @@ it('refreshes an expiring token once and stores the rotated pair', function (): 
     expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('new-refresh')
         ->and(app(TokenRepository::class)->get('default')?->refreshedAt)->not->toBeNull();
     Event::assertDispatched(ExactTokenRefreshed::class, fn (ExactTokenRefreshed $event): bool => $event->connection === 'default');
+});
+
+it('dispatches the refresh event after releasing the credential lock', function (): void {
+    $lockWasFree = [];
+    Event::listen(ExactTokenRefreshed::class, function () use (&$lockWasFree): void {
+        $probe = ExactCache::lockProvider()->lock('exact:refresh:default', 1);
+        $acquired = $probe->get();
+        $lockWasFree[] = $acquired;
+
+        if ($acquired) {
+            $probe->release();
+        }
+    });
+    Http::fake([
+        TOKEN_URL => Http::response(['access_token' => 'new-access', 'refresh_token' => 'new-refresh', 'expires_in' => '600']),
+        ACCOUNTS_URL => accountsResponse(),
+    ]);
+    storeTokens('old-access', 'old-refresh', 5);
+
+    fetchAccounts();
+
+    expect($lockWasFree)->toBe([true]);
+});
+
+it('reports a throwing refresh listener once and keeps the pair and the request', function (): void {
+    $handler = Mockery::spy(ExceptionHandler::class);
+    app()->instance(ExceptionHandler::class, $handler);
+    $calls = 0;
+    Event::listen(ExactTokenRefreshed::class, function () use (&$calls): void {
+        $calls++;
+
+        throw new RuntimeException('listener failed');
+    });
+    Http::fake([
+        TOKEN_URL => Http::response(['access_token' => 'new-access', 'refresh_token' => 'new-refresh', 'expires_in' => '600']),
+        ACCOUNTS_URL => accountsResponse(),
+    ]);
+    storeTokens('old-access', 'old-refresh', 5);
+
+    fetchAccounts();
+    fetchAccounts();
+
+    $handler->shouldHaveReceived('report')->once();
+    expect($calls)->toBe(1)
+        ->and(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('new-refresh');
+    Http::assertSent(fn (Request $request): bool => str_contains($request->url(), 'crm/Accounts')
+        && $request->hasHeader('Authorization', 'Bearer new-access'));
+    Http::assertSentCount(3);
 });
 
 it('skips the token request when another worker already refreshed', function (): void {
