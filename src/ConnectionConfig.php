@@ -73,18 +73,23 @@ final readonly class ConnectionConfig
             return 'https://start.exactonline.nl';
         }
 
+        $refusal = "Exact connection \"{$name}\" needs an https base_url without a path.";
         $parts = parse_url($baseUrl);
-        $scheme = is_array($parts) ? strtolower($parts['scheme'] ?? '') : '';
-        $host = is_array($parts) ? strtolower($parts['host'] ?? '') : '';
-        $local = in_array($host, ['127.0.0.1', 'localhost', '[::1]'], true);
 
-        if (! is_array($parts)
-            || $host === ''
-            || ! ($scheme === 'https' || ($scheme === 'http' && $local))
-            || ! in_array($parts['path'] ?? '', ['', '/'], true)
-            || isset($parts['query']) || isset($parts['fragment']) || isset($parts['user']) || isset($parts['pass'])
-            || preg_match('/[?#@\\\\]/', $baseUrl) === 1) {
-            throw new ExactConfigurationException("Exact connection \"{$name}\" needs an https base_url without a path.");
+        if (! is_array($parts)) {
+            throw new ExactConfigurationException($refusal);
+        }
+
+        $scheme = strtolower($parts['scheme'] ?? '');
+        $host = strtolower($parts['host'] ?? '');
+        $local = in_array($host, ['127.0.0.1', 'localhost', '[::1]'], true);
+        $secure = $scheme === 'https' || ($scheme === 'http' && $local);
+        $originOnly = in_array($parts['path'] ?? '', ['', '/'], true)
+            && ! isset($parts['query']) && ! isset($parts['fragment']) && ! isset($parts['user']) && ! isset($parts['pass'])
+            && preg_match('/[?#@\\\\]/', $baseUrl) !== 1;
+
+        if ($host === '' || ! $secure || ! $originOnly) {
+            throw new ExactConfigurationException($refusal);
         }
 
         return rtrim($baseUrl, '/');
