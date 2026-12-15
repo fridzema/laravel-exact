@@ -76,7 +76,7 @@ it('declines early forcing when the stored lifetime is unknown', function (): vo
 it('ignores audit dates that are missing or in the future', function (): void {
     forceStore();
     forceFake();
-    ExactConnectionRecord::query()->where('connection', 'default')->update([
+    ExactConnectionRecord::query()->where('name', 'default')->update([
         'refreshed_at' => CarbonImmutable::now()->addDay(),
         'connected_at' => null,
     ]);
@@ -92,7 +92,7 @@ it('ignores audit dates that are missing or in the future', function (): void {
 it('refreshes an expired pair although it was saved just now', function (): void {
     forceStore(-5);
     forceFake();
-    ExactConnectionRecord::query()->where('connection', 'default')->update(['refreshed_at' => CarbonImmutable::now()]);
+    ExactConnectionRecord::query()->where('name', 'default')->update(['refreshed_at' => CarbonImmutable::now()]);
 
     expect(Exact::connection()->refresh(force: true))->toBeTrue();
 
