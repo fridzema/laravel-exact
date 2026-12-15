@@ -101,13 +101,18 @@ final class ExactCache
     public static function assertKeepsRefreshedPairs(bool $tokenWritesInTransaction): void
     {
         self::assertLocksOutsideTransactions();
+
+        if (! $tokenWritesInTransaction) {
+            return;
+        }
+
         $store = self::lockProvider();
 
-        if ($tokenWritesInTransaction && $store instanceof DatabaseStore && $store->getConnection()->transactionLevel() > 0) {
+        if ($store instanceof DatabaseStore && $store->getConnection()->transactionLevel() > 0) {
             throw new ExactConfigurationException('The Exact tokens are written inside an open transaction, and the cache store "'.self::storeName().'" would keep a refreshed pair inside a transaction on database connection "'.self::connectionName($store->getConnection()).'" too, so a rollback would lose it. Set exact.database_connection or exact.lock_store to one outside the transaction.');
         }
 
-        if ($tokenWritesInTransaction && $store instanceof ArrayStore && ! app()->runningUnitTests()) {
+        if ($store instanceof ArrayStore && ! app()->runningUnitTests()) {
             throw new ExactConfigurationException('The Exact tokens are written inside an open transaction, and the cache store "'.self::storeName().'" keeps a refreshed pair only in this process, so a rollback would lose it. Set exact.database_connection to a connection outside the transaction, or exact.lock_store to a shared store.');
         }
     }
