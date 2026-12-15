@@ -1,7 +1,7 @@
 # Exact Online for Laravel
 
 [![Latest version](https://img.shields.io/packagist/v/fridzema/laravel-exact?include_prereleases&label=version)](https://packagist.org/packages/fridzema/laravel-exact)
-[![CI](https://img.shields.io/github/actions/workflow/status/fridzema/laravel-exact/ci.yml?branch=main&label=CI)](https://github.com/fridzema/laravel-exact/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/fridzema/laravel-exact/ci.yml?label=CI)](https://github.com/fridzema/laravel-exact/actions/workflows/ci.yml)
 [![PHPStan level 10](https://img.shields.io/badge/PHPStan-level%2010-brightgreen)](phpstan.neon.dist)
 [![PHP version](https://img.shields.io/packagist/dependency-v/fridzema/laravel-exact/php)](composer.json)
 [![License](https://img.shields.io/packagist/l/fridzema/laravel-exact)](LICENSE.md)
