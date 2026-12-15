@@ -10,7 +10,9 @@ declare(strict_types=1);
  * It boots a Testbench application with the run's configuration (EXACT_IT_CONFIG), checks
  * that it talks to Postgres in UTC sessions and to Redis, waits at the start barrier and
  * runs one artisan command: the package's own, or a test-only it:replace / it:reconnect.
- * The exit code is the command's; 70 means the command threw.
+ * The exit code is the command's: Kernel::handle() reports a command that threw as 1
+ * itself. 70 means something outside the command failed, an exception that escaped the
+ * kernel.
  */
 
 use Fridzema\Exact\Tests\Integration\IntegrationHelpers;

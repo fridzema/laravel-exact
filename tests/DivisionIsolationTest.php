@@ -77,23 +77,35 @@ it('follows a continuation inside the allowed division', function (): void {
     Http::assertSent(fn (Request $request): bool => $request->url() === $next);
 });
 
+/**
+ * Read $rows until it ends or throws.
+ *
+ * @param  iterable<mixed>  $rows
+ * @return array{yielded: list<mixed>, thrown: ?Throwable}
+ */
+function isolationDrain(iterable $rows): array
+{
+    $yielded = [];
+
+    $thrown = thrownBy(function () use ($rows, &$yielded): void {
+        foreach ($rows as $row) {
+            $yielded[] = $row;
+        }
+    });
+
+    return ['yielded' => $yielded, 'thrown' => $thrown];
+}
+
 it('yields a page before it refuses the continuation, and the refusal names no address', function (): void {
     Http::fakeSequence()
         ->push(['d' => ['results' => [['ID' => 'a'], ['ID' => 'b']], '__next' => ISOLATION_API.'/beta/2/crm/Accounts?$skiptoken=x']])
         ->push(['d' => ['results' => [['ID' => 'z']]]]);
 
-    $yielded = [];
-    $message = null;
-
-    try {
-        foreach (Exact::connection()->lazy('beta/{division}/crm/Accounts') as $row) {
-            $yielded[] = $row;
-        }
-    } catch (ExactConfigurationException $exception) {
-        $message = $exception->getMessage();
-    }
+    ['yielded' => $yielded, 'thrown' => $thrown] = isolationDrain(Exact::connection()->lazy('beta/{division}/crm/Accounts'));
+    $message = $thrown?->getMessage();
 
     expect($yielded)->toBe([['ID' => 'a'], ['ID' => 'b']])
+        ->and($thrown)->toBeInstanceOf(ExactConfigurationException::class)
         ->and($message)->toBeString()
         ->and($message)->not->toContain('skiptoken')
         ->and($message)->not->toContain('start.exactonline')
@@ -105,18 +117,11 @@ it('refuses a continuation to another host without naming it', function (): void
     Http::fakeSequence()
         ->push(['d' => ['results' => [['ID' => 'a']], '__next' => 'https://evil.example/api/v1/1/crm/Accounts?$skiptoken=x']]);
 
-    $yielded = [];
-    $message = null;
-
-    try {
-        foreach (Exact::connection()->lazy('crm/Accounts') as $row) {
-            $yielded[] = $row;
-        }
-    } catch (ExactConfigurationException $exception) {
-        $message = $exception->getMessage();
-    }
+    ['yielded' => $yielded, 'thrown' => $thrown] = isolationDrain(Exact::connection()->lazy('crm/Accounts'));
+    $message = $thrown?->getMessage();
 
     expect($yielded)->toBe([['ID' => 'a']])
+        ->and($thrown)->toBeInstanceOf(ExactConfigurationException::class)
         ->and($message)->toBeString()
         ->and($message)->not->toContain('evil.example');
 });
@@ -137,17 +142,10 @@ it('still stops a repeated continuation after yielding the page that carried it'
         ->push(['d' => ['results' => [['ID' => 'b']], '__next' => $next]])
         ->push(['d' => ['results' => [['ID' => 'c']]]]);
 
-    $yielded = [];
+    ['yielded' => $yielded, 'thrown' => $thrown] = isolationDrain(Exact::connection()->lazy('crm/Accounts'));
 
-    try {
-        foreach (Exact::connection()->lazy('crm/Accounts') as $row) {
-            $yielded[] = $row;
-        }
-    } catch (Throwable $exception) {
-        expect($exception->getMessage())->toBe('Exact sent the same next-page link twice.');
-    }
-
-    expect($yielded)->toBe([['ID' => 'a'], ['ID' => 'b']]);
+    expect($thrown?->getMessage())->toBe('Exact sent the same next-page link twice.')
+        ->and($yielded)->toBe([['ID' => 'a'], ['ID' => 'b']]);
     Http::assertSentCount(2);
 });
 
