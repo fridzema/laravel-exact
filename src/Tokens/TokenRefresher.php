@@ -162,12 +162,13 @@ final class TokenRefresher
 
     public function persist(Connection $picqer): void
     {
+        $expected = $this->replacing;
+        $this->replacing = null;
         $accessToken = $picqer->getAccessToken();
         $refreshToken = $picqer->getRefreshToken();
 
         if (! is_string($accessToken) || ! is_string($refreshToken)) {
             // Nothing can be stored, so the waiting request must not go out on it.
-            $this->replacing = null;
             $this->clear($picqer);
 
             throw new ExactTransportException("Exact connection \"{$this->connection}\" has no token pair to store after its refresh; the request was not sent.", outcome: RequestOutcome::NotSent);
@@ -178,8 +179,6 @@ final class TokenRefresher
             refreshToken: $refreshToken,
             expiresAt: CarbonImmutable::createFromTimestamp($picqer->getTokenExpires()),
         );
-        $expected = $this->replacing;
-        $this->replacing = null;
 
         if ($expected === null) {
             $this->abandon($picqer);
@@ -209,7 +208,7 @@ final class TokenRefresher
         // Kept until the write commits; after a refusal the stored pair is another one.
         $this->recovery->forget($this->connection, $expected);
 
-        if (! $stored && ! TokenRecovery::holds($this->tokens, $this->connection, $tokens)) {
+        if (! $stored && ! $this->recovery->holds($this->connection, $tokens)) {
             $this->abandon($picqer);
         }
 
@@ -236,7 +235,7 @@ final class TokenRefresher
     {
         $this->clear($picqer);
 
-        throw TokenRecovery::superseded($this->tokens, $this->connection);
+        throw $this->recovery->superseded($this->connection);
     }
 
     /**

@@ -52,13 +52,12 @@ final class TokenRecovery
      */
     public function preflight(bool $initial = false): void
     {
-        $tokens = $this->tokenConnection();
-        $inTransaction = $tokens !== null && $tokens->transactionLevel() > 0;
+        $transactional = $this->transactionalTokenConnection();
 
-        ExactCache::assertKeepsRefreshedPairs($inTransaction);
+        ExactCache::assertKeepsRefreshedPairs($transactional !== null);
 
-        if ($initial && $tokens !== null && $inTransaction && ! app()->runningUnitTests()) {
-            throw new ExactConfigurationException("The Exact tokens are written inside an open transaction on database connection \"{$tokens->getName()}\", so a rollback would lose the pair of a new connection. Set exact.database_connection to a connection outside the transaction.");
+        if ($initial && $transactional !== null && ! app()->runningUnitTests()) {
+            throw new ExactConfigurationException("The Exact tokens are written inside an open transaction on database connection \"{$transactional->getName()}\", so a rollback would lose the pair of a new connection. Set exact.database_connection to a connection outside the transaction.");
         }
     }
 
@@ -70,12 +69,16 @@ final class TokenRecovery
     public function remember(string $name, string $expected, StoredTokens $pair): bool
     {
         // A cache failure can quote the key, so it is not reported.
-        return rescue(static fn (): bool => ExactCache::store()->put(self::key($name, $expected), Crypt::encrypt([
-            'access_token' => $pair->accessToken,
-            'refresh_token' => $pair->refreshToken,
-            'expires_at' => $pair->expiresAt->getTimestamp(),
-            'expected' => $expected,
-        ]), CarbonImmutable::now()->addDays(self::DAYS)), false, false) === true;
+        return rescue(static function () use ($name, $expected, $pair): bool {
+            $encrypted = Crypt::encrypt([
+                'access_token' => $pair->accessToken,
+                'refresh_token' => $pair->refreshToken,
+                'expires_at' => $pair->expiresAt->getTimestamp(),
+                'expected' => $expected,
+            ]);
+
+            return ExactCache::store()->put(self::key($name, $expected), $encrypted, CarbonImmutable::now()->addDays(self::DAYS));
+        }, false, false) === true;
     }
 
     /**
@@ -119,8 +122,8 @@ final class TokenRecovery
 
             $this->forget($name, $expected);
 
-            if (! $stored && ! self::holds($this->tokens, $name, $entry['pair'])) {
-                throw self::superseded($this->tokens, $name);
+            if (! $stored && ! $this->holds($name, $entry['pair'])) {
+                throw $this->superseded($name);
             }
 
             $expected = $entry['pair']->refreshToken;
@@ -135,9 +138,9 @@ final class TokenRecovery
     {
         $key = self::key($name, $expected);
         $forget = static fn (): bool => rescue(static fn (): bool => ExactCache::store()->forget($key), false, false);
-        $connection = $this->tokenConnection();
+        $connection = $this->transactionalTokenConnection();
 
-        if ($connection === null || $connection->transactionLevel() === 0) {
+        if ($connection === null) {
             $forget();
 
             return;
@@ -154,9 +157,9 @@ final class TokenRecovery
      */
     public function reportIfRolledBack(string $name): void
     {
-        $connection = $this->tokenConnection();
+        $connection = $this->transactionalTokenConnection();
 
-        if ($connection === null || $connection->transactionLevel() === 0) {
+        if ($connection === null) {
             return;
         }
 
@@ -177,9 +180,9 @@ final class TokenRecovery
      * Whether a refused replacement finds $pair itself stored: an earlier attempt of the
      * same write committed and then failed, or another process stored the same pair.
      */
-    public static function holds(TokenRepository $tokens, string $name, StoredTokens $pair): bool
+    public function holds(string $name, StoredTokens $pair): bool
     {
-        $current = rescue(static fn (): ?StoredTokens => $tokens->get($name), null, false);
+        $current = rescue(fn (): ?StoredTokens => $this->tokens->get($name), null, false);
 
         return $current instanceof StoredTokens && ! $current->isDisconnected() && hash_equals($current->refreshToken, $pair->refreshToken);
     }
@@ -188,10 +191,10 @@ final class TokenRecovery
      * Why a refreshed or kept pair could not replace the stored pair: the record was
      * removed, disconnected or connected again meanwhile.
      */
-    public static function superseded(TokenRepository $tokens, string $name): ExactNotConnectedException|ExactTransportException
+    public function superseded(string $name): ExactNotConnectedException|ExactTransportException
     {
         try {
-            $current = $tokens->get($name);
+            $current = $this->tokens->get($name);
         } catch (Throwable $exception) {
             return new ExactTransportException("The tokens of Exact connection \"{$name}\" changed while they were being refreshed; the request was not sent.", previous: $exception, outcome: RequestOutcome::NotSent);
         }
@@ -273,9 +276,20 @@ final class TokenRecovery
         return "exact:unsaved-tokens:{$name}:".hash_hmac('sha256', $expected, Crypt::getKey());
     }
 
-    private function tokenConnection(): ?Connection
+    /**
+     * The token connection while a token write would join an open transaction on it, so
+     * the write is durable only once that transaction commits. Null when the write is
+     * durable when it returns, or when the repository's connection cannot be seen.
+     */
+    private function transactionalTokenConnection(): ?Connection
     {
-        return $this->tokens instanceof EloquentTokenRepository ? $this->tokens->databaseConnection() : null;
+        if (! $this->tokens instanceof EloquentTokenRepository) {
+            return null;
+        }
+
+        $connection = $this->tokens->databaseConnection();
+
+        return $connection->transactionLevel() > 0 ? $connection : null;
     }
 
     /**
