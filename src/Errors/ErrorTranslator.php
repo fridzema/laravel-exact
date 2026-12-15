@@ -94,7 +94,7 @@ final class ErrorTranslator
      */
     private function failedRefresh(Throwable $exception, ?RequestContext $context): bool
     {
-        $request = self::failingRequest($exception);
+        $request = $this->failedRequest($exception);
 
         if ($request instanceof RequestInterface) {
             return Endpoint::isTokenRequest($request);
@@ -116,7 +116,7 @@ final class ErrorTranslator
 
         if (! $badResponse instanceof BadResponseException) {
             return new ExactTransportException(
-                self::failingRequest($exception) === null
+                $this->failedRequest($exception) === null
                     ? "Exact's answer to the token request of connection \"{$connection}\" could not be read; the request was not sent."
                     : "Exact could not be reached to refresh the tokens of connection \"{$connection}\"; the request was not sent.",
                 outcome: RequestOutcome::NotSent,
@@ -243,19 +243,9 @@ final class ErrorTranslator
     }
 
     /**
-     * The request of the first HTTP error in the chain: the one Exact answered.
+     * The request the first Guzzle transfer error in the chain was about, if it holds one.
      */
     public function failedRequest(Throwable $exception): ?RequestInterface
-    {
-        $request = self::find($exception, RequestException::class);
-
-        return $request instanceof RequestException ? $request->getRequest() : null;
-    }
-
-    /**
-     * The request a Guzzle transfer error was about, if the chain holds one.
-     */
-    private static function failingRequest(Throwable $exception): ?RequestInterface
     {
         for ($current = $exception; $current !== null; $current = $current->getPrevious()) {
             if ($current instanceof RequestException || $current instanceof ConnectException) {
