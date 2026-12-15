@@ -8,7 +8,6 @@ use Fridzema\Exact\Exceptions\ExactRejectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Facades\Exact;
-use Fridzema\Exact\Http\PicqerClientFactory;
 use Fridzema\Exact\Support\ExactCache;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
@@ -297,46 +296,4 @@ it('sends the write when the credential lock cannot be released after a refresh'
     expect(Exact::connection()->post('salesinvoice/SalesInvoices', ['Description' => 'x']))->toBe(['ID' => 'a'])
         ->and(outcomeBusinessPosts())->toBe(1)
         ->and(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('new-refresh');
-});
-
-it('runs the dispatch hook after the guard and the turn, just before the handler', function (): void {
-    $steps = [];
-    Http::fake(function () use (&$steps) {
-        $steps[] = 'handler';
-
-        return Http::response(['d' => ['results' => []]]);
-    });
-    $client = (new PicqerClientFactory)->make(
-        static function (): void {},
-        function () use (&$steps): void {
-            $steps[] = 'guard';
-        },
-        'outcome-sequence',
-        function () use (&$steps): void {
-            $steps[] = 'dispatch';
-        },
-    );
-
-    $client->get('https://start.exactonline.nl/api/v1/1/crm/Accounts');
-
-    expect($steps)->toBe(['guard', 'dispatch', 'handler']);
-});
-
-it('does not run the dispatch hook when the turn never comes', function (): void {
-    config()->set('exact.request_wait', 0);
-    Http::fake();
-    $held = ExactCache::lockProvider()->lock('exact:request:outcome-sequence', 60);
-    $held->get();
-    $dispatched = false;
-    $client = (new PicqerClientFactory)->make(static function (): void {}, null, 'outcome-sequence', function () use (&$dispatched): void {
-        $dispatched = true;
-    });
-
-    $e = rescue(fn () => $client->get('https://start.exactonline.nl/api/v1/1/crm/Accounts'), fn (Throwable $e) => $e, false);
-    $held->release();
-
-    expect($e)->toBeInstanceOf(ExactTransportException::class)
-        ->and($e->outcome())->toBe(RequestOutcome::NotSent)
-        ->and($dispatched)->toBeFalse();
-    Http::assertNothingSent();
 });

@@ -463,18 +463,13 @@ final class ExactConnection
             },
             function (RequestInterface $request): void {
                 // Token requests belong to the credential acquisition that started them.
-                if (! self::isTokenRequest($request)) {
+                if (! Endpoint::isTokenRequest($request)) {
                     $this->context->requesting();
                 }
 
                 $this->guard($request);
             },
             config('exact.sequential_requests', true) === false ? null : $this->config->sequenceKey(),
-            function (RequestInterface $request): void {
-                if (! self::isTokenRequest($request)) {
-                    $this->context->dispatched();
-                }
-            },
         ));
         $refresher->attach($client);
 
@@ -528,11 +523,6 @@ final class ExactConnection
             && strcasecmp($uri->getScheme(), $base->getScheme()) === 0
             && strcasecmp($uri->getHost(), $base->getHost()) === 0
             && $uri->getPort() === $base->getPort();
-    }
-
-    private static function isTokenRequest(RequestInterface $request): bool
-    {
-        return Endpoint::tryParse($request->getUri())?->kind === EndpointKind::Token;
     }
 
     /**

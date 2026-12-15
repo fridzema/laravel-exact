@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Fridzema\Exact\Http;
 
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
+use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\UriInterface;
 
 /**
@@ -85,6 +86,14 @@ final readonly class Endpoint
         } catch (ExactConfigurationException) {
             return null;
         }
+    }
+
+    /**
+     * Whether a request goes to the OAuth token endpoint.
+     */
+    public static function isTokenRequest(RequestInterface $request): bool
+    {
+        return self::tryParse($request->getUri())?->kind === EndpointKind::Token;
     }
 
     /**

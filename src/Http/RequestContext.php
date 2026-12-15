@@ -5,11 +5,9 @@ declare(strict_types=1);
 namespace Fridzema\Exact\Http;
 
 /**
- * How far one operation got with the request it is making: whether it is acquiring
- * credentials (a token refresh, which comes before the business request) and whether the
- * business request was handed to the HTTP handler. ErrorTranslator asks isRefreshing()
- * only, to recognise a failed refresh whose exception names no request: such a refresh
- * sent no business request. No outcome is derived from sent().
+ * Whether one operation is acquiring credentials: a token refresh, which comes before the
+ * business request. ErrorTranslator asks isRefreshing() to recognise a failed refresh
+ * whose exception names no request: such a refresh sent no business request.
  *
  * Each wrapper call begins its own frame and ends it in finally, so a nested call leaves
  * the outer frame as it found it. Within a frame, every credential acquisition and every
@@ -21,9 +19,7 @@ final class RequestContext
 {
     private bool $refreshing = false;
 
-    private bool $dispatched = false;
-
-    /** @var list<array{bool, bool}> */
+    /** @var list<bool> */
     private array $outer = [];
 
     /**
@@ -31,9 +27,8 @@ final class RequestContext
      */
     public function begin(): void
     {
-        $this->outer[] = [$this->refreshing, $this->dispatched];
+        $this->outer[] = $this->refreshing;
         $this->refreshing = false;
-        $this->dispatched = false;
     }
 
     /**
@@ -41,7 +36,7 @@ final class RequestContext
      */
     public function end(): void
     {
-        [$this->refreshing, $this->dispatched] = array_pop($this->outer) ?? [false, false];
+        $this->refreshing = array_pop($this->outer) ?? false;
     }
 
     /**
@@ -50,7 +45,6 @@ final class RequestContext
     public function refreshing(): void
     {
         $this->refreshing = true;
-        $this->dispatched = false;
     }
 
     /**
@@ -59,23 +53,6 @@ final class RequestContext
     public function requesting(): void
     {
         $this->refreshing = false;
-        $this->dispatched = false;
-    }
-
-    /**
-     * The business request is handed to the HTTP handler.
-     */
-    public function dispatched(): void
-    {
-        $this->dispatched = true;
-    }
-
-    /**
-     * Whether the current business request was handed to the HTTP handler.
-     */
-    public function sent(): bool
-    {
-        return $this->dispatched;
     }
 
     /**
@@ -83,6 +60,6 @@ final class RequestContext
      */
     public function isRefreshing(): bool
     {
-        return $this->refreshing && ! $this->dispatched;
+        return $this->refreshing;
     }
 }

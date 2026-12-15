@@ -12,7 +12,6 @@ use Fridzema\Exact\Exceptions\ExactRejectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Http\Endpoint;
-use Fridzema\Exact\Http\EndpointKind;
 use Fridzema\Exact\Http\RequestContext;
 use Fridzema\Exact\RateLimits\RateLimitHeaders;
 use GuzzleHttp\Exception\BadResponseException;
@@ -82,7 +81,7 @@ final class ErrorTranslator
             return false;
         }
 
-        return self::isTokenRequest($badResponse->getRequest())
+        return Endpoint::isTokenRequest($badResponse->getRequest())
             && in_array($badResponse->getResponse()->getStatusCode(), [400, 401], true)
             && str_contains(self::body($badResponse->getResponse()), 'invalid_grant');
     }
@@ -98,7 +97,7 @@ final class ErrorTranslator
         $request = self::failingRequest($exception);
 
         if ($request instanceof RequestInterface) {
-            return self::isTokenRequest($request);
+            return Endpoint::isTokenRequest($request);
         }
 
         // Not inferred from an unsent request alone: the acquisition must have started.
@@ -246,11 +245,6 @@ final class ErrorTranslator
         }
 
         return (string) $body;
-    }
-
-    private static function isTokenRequest(RequestInterface $request): bool
-    {
-        return Endpoint::tryParse($request->getUri())?->kind === EndpointKind::Token;
     }
 
     /**
