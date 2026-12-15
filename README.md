@@ -204,7 +204,7 @@ Exact does not allow parallel calls, and it rotates the refresh token on every r
 - **One call at a time.** Every request of one Exact app (the same base URL and client ID) waits for the one before it, across connections, web requests, commands and queue workers. A request that waits longer than `request_wait` seconds (default 60) fails with `ExactTransportException` and is not sent. The same happens when the lock store errors: the request is refused rather than sent without its turn. The lock is held for a single HTTP request only, never across a `lazy()` loop or your callback. The OAuth code exchange takes its turn too. `timeout` must be above 0 and `request_wait` 0 or more, or the request is refused with `ExactConfigurationException` before it is sent. Turn it off with `EXACT_SEQUENTIAL_REQUESTS=false` if you coordinate calls yourself; the request lock is then skipped. Each response that carries a division then takes a short rate-limit merge lock instead: it waits up to 2 seconds, and when it cannot be taken the response's counters are skipped and reported.
 - **One credential change at a time.** A refresh, the OAuth callback storing a new connection and `exact:disconnect` share one lock per connection. A refused refresh only marks the connection disconnected when the stored pair is still the one that was refused, so a reconnect is never undone by a late failure.
 - **A refreshed pair is only replaced over the pair it refreshed.** The package stores it only while the connection still holds the refresh token it started from, so a late refresh cannot undo a reconnect or a disconnect. The credential lock is held for the whole refresh, from the token request to the write.
-- **A refreshed pair is not lost silently.** Exact invalidates the old refresh token the moment it issues a new one. If storing the new pair fails, it is kept encrypted in the cache for up to 30 days, under a key derived from the replaced refresh token and `APP_KEY`, and stored on the next refresh, unless the connection was reconnected or disconnected in the meantime. Recovery therefore depends on that cache entry surviving and on every process sharing the cache. Rotating `APP_KEY` strands kept pairs until they expire. If the cache fails too, the next call reports `invalid_grant` and the connection needs `exact:connect`. When the cache cannot keep a pair whose write joins an open transaction on the token connection, the write goes ahead but is durable only once that transaction commits: if it rolls back, the package reports an `ExactTransportException` that says reconnection may be required (on Laravel before 12.10, which cannot follow the rollback, it reports this at once).
+- **A refreshed pair is not lost silently.** Exact invalidates the old refresh token the moment it issues a new one. If storing the new pair fails, it is kept encrypted in the cache for up to 30 days, under a key derived from the replaced refresh token and `APP_KEY`, and stored on the next refresh, unless the connection was reconnected or disconnected in the meantime. Recovery therefore depends on that cache entry surviving and on every process sharing the cache. Rotating `APP_KEY` strands kept pairs until they expire. If the cache fails too, the next call reports `invalid_grant` and the connection needs `exact:connect`. When the cache cannot keep a pair whose write joins an open transaction on the token connection, the write goes ahead but is durable only once that transaction commits: if it rolls back, the package reports an `ExactTransportException` that says reconnection may be required.
 
 Two settings matter for this:
 
@@ -290,19 +290,21 @@ Report security issues as described in [SECURITY.md](SECURITY.md).
 The package is in beta. Its public API is what this README documents:
 
 - the `Exact` facade and the `ExactConnection` methods;
+- the types they return: `ConnectionConfig` from `config()`, `RateLimits` from `rateLimits()` and `InMemoryTokenRepository` from `Exact::fake()`;
 - the exceptions, their documented properties and `outcome()`, and `RequestOutcome`;
 - the events;
-- `TokenRepository` and `ConditionalTokenRepository`, with the `StoredTokens` they exchange;
-- `RespectExactRateLimits`;
+- `TokenRepository` and `ConditionalTokenRepository`, with the `StoredTokens` they exchange, and `EloquentTokenRepository`, the default in the published config;
+- `RespectExactRateLimits` and `RateLimitStore`;
 - `OData`;
 - `ExactResponse`, for your tests;
 - the route names `exact.connect` and `exact.callback`, and the callback path `/{routes.prefix}/callback/{connection}`: every app registered at Exact has it as its redirect URI;
 - the commands;
-- the config keys and their environment variables.
+- the config keys and their environment variables;
+- the columns of the `exact_connections` table.
 
 What each `RequestOutcome` case means, as [Was the request sent?](#was-the-request-sent) describes it, is part of that API. A failure that starts to report another outcome is a breaking change.
 
-Classes marked `@internal`, and classes this README does not name, carry no promise. They can change in any release.
+Classes and methods marked `@internal`, and classes this README does not name, carry no promise. They can change in any release.
 
 Raw picqer clients from `picqer()`, `call()` and `model()` carry picqer's guarantees only, for the `picqer/exact-php-client` versions that `composer.json` allows. Wrap their calls in `call()` to get this package's exceptions and their `outcome()`. A raw client does not receive a pair that the wrapper's `refresh()` stores until its own token expires or reloads: fetch a fresh one after a refresh.
 

@@ -26,8 +26,9 @@ alpha.5 has no new migration and no new config keys.
 2. Check your `ExactTokenRefreshed` listeners. The event now fires after the credential lock is released, still before the waiting request is sent. A listener that throws is reported, not thrown, so it can no longer fail the refresh or the request. A check that relied on failing them must move elsewhere.
 3. Handle `'unknown'` wherever you read `ExactRateLimitedException::$limit` or `ExactRateLimited::$limit`. A 429 without rate-limit headers used to be reported as `'minutely'`. A `Retry-After` header on a 429, in seconds or as an HTTP-date, is now honoured, also on the token endpoint: `retryAt` is the later of the window's reset and `Retry-After`. For `'unknown'` there is no window: `retryAt` is `Retry-After`, or 60 seconds from now without it.
 4. If you call `RateLimitStore::record()` or `get()` yourself, pass the Exact app (`ConnectionConfig::sequenceKey()`, the base URL plus client ID) and the division. Connections of the same app now share quota. Counters kept by alpha.4 are ignored and expire within a day.
-5. Check the connection names you pass to `RespectExactRateLimits::for()`. A connection that is not configured, or whose configuration is invalid, now throws `ExactConfigurationException`. It used to pass the job through without throttling.
-6. Run `php artisan exact:doctor`, new in alpha.5, and fix every `[fail]` line.
+5. With `EXACT_SEQUENTIAL_REQUESTS=false`, every response that carries a division now takes a short rate-limit merge lock. It waits up to 2 seconds; when the lock cannot be taken, the merge is skipped and reported.
+6. Check the connection names you pass to `RespectExactRateLimits::for()`. A connection that is not configured, or whose configuration is invalid, now throws `ExactConfigurationException`. It used to pass the job through without throttling.
+7. Run `php artisan exact:doctor`, new in alpha.5, and fix every `[fail]` line.
 
 ## From alpha.5 to beta.1
 

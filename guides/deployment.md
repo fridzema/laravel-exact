@@ -96,12 +96,20 @@ Exact allows one call at a time per app. More workers do not make more calls: th
     'connection' => 'redis',
     'queue' => ['exact'],
     'maxProcesses' => 2,
-    'timeout' => 150,
+    'timeout' => 240,
 ],
 ```
 
-- **Timeouts.** Each call can wait up to `request_wait` seconds (default 60) for its turn and then take up to `timeout` seconds (default 30). A call that first refreshes the token takes longer. With the defaults, one call can take 90 seconds: more than the 60 seconds `queue:work` allows by default. Give Exact jobs a timeout that covers their calls. A job killed mid-request leaves a write with an unknown outcome.
-- **`retry_after`.** Keep the queue connection's `retry_after` above the longest job timeout. Otherwise a second worker starts a job that is still running, and a write can go out twice.
+```php
+// config/queue.php, under 'connections'
+'redis' => [
+    // ...
+    'retry_after' => 300, // above the job timeout of 240
+],
+```
+
+- **Timeouts.** Each call can wait up to `request_wait` seconds (default 60) for its turn and then take up to `timeout` seconds (default 30). A call that first refreshes the token takes longer. With the defaults it can take about 200 seconds: 20 for the credential lock, 60 + 30 for the token request and 60 + 30 for the call itself. That is far more than the 60 seconds `queue:work` allows by default. Give Exact jobs a timeout of about 240 seconds, as above. A job killed mid-request leaves a write with an unknown outcome.
+- **`retry_after`.** The queue connection's `retry_after` must exceed the job timeout. Otherwise a second worker starts a job that is still running, and a write can go out twice. Laravel's default for Redis is 90 (`REDIS_QUEUE_RETRY_AFTER`), which is too low. It applies to every queue on that connection: give the Exact queue a connection of its own if your other jobs need a lower value.
 - **Rate limits.** Add `RespectExactRateLimits` to every job that calls Exact. It releases the job until the limit resets, and each release counts as an attempt: give such jobs `retryUntil()` instead of a small `$tries`. See [Rate limits](../README.md#rate-limits).
 - **Writes.** Record each write before it is sent and reconcile when its outcome is unknown. [writes-and-outcomes.md](writes-and-outcomes.md) shows a job that survives a killed worker.
 - **State.** Each job starts with fresh connections and reads the tokens from storage before every call. See [Octane and queues](../README.md#octane-and-queues).
