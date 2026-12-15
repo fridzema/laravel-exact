@@ -1,8 +1,38 @@
 # Deployment
 
-This guide covers the setup around the package in production: where locks and tokens live, how queue workers and Horizon behave, what Telescope and HTTP listeners see, and how many connections you need. The README's [Many workers](../README.md#many-workers) section explains the guarantees. This guide shows the configuration that keeps them.
+This guide covers the setup around the package in production: where locks and tokens live, how queue workers and Horizon behave, what Telescope and HTTP listeners see, and how many connections you need. [What the package guarantees](#what-the-package-guarantees) explains the coordination. The rest of this guide shows the configuration that keeps it.
 
 After every change below, run `php artisan exact:doctor` with the same environment as your workers. See [Check the setup](#check-the-setup).
+
+## What the package guarantees
+
+Exact does not allow parallel calls, and it rotates the refresh token on every refresh. The package coordinates both through `lock_store`.
+
+### One call at a time
+
+Every request of one Exact app (the same base URL and client ID) waits for the one before it, across connections, web requests, commands and queue workers. The OAuth code exchange takes its turn too.
+
+- The lock is held for a single HTTP request only, never across a `lazy()` loop or your callback.
+- A request that waits longer than `request_wait` seconds (default 60) fails with `ExactTransportException` and is not sent. The same happens when the lock store errors: the request is refused rather than sent without its turn.
+- `timeout` must be above 0 and `request_wait` 0 or more. Otherwise the request is refused with `ExactConfigurationException` before it is sent.
+- `EXACT_SEQUENTIAL_REQUESTS=false` turns this off, for when you coordinate calls yourself. The request lock is then skipped, and rate-limit counters are merged under a short lock of their own; see [How calls are counted](errors.md#how-calls-are-counted).
+
+### One credential change at a time
+
+A refresh, the OAuth callback that stores a new connection and `exact:disconnect` share one lock per connection. The lock is held for the whole refresh, from the token request to the write.
+
+- A refused refresh token marks the connection disconnected and fires `ExactDisconnected`. It is never retried in silence.
+- A refused refresh only marks the connection disconnected when the stored pair is still the one that was refused. A late failure never undoes a reconnect.
+- A refreshed pair is stored only while the connection still holds the refresh token it started from. A late refresh cannot undo a reconnect or a disconnect.
+
+### A refreshed pair is not lost silently
+
+Exact invalidates the old refresh token the moment it issues a new one. If storing the new pair fails, the package keeps it encrypted in the cache for up to 30 days, under a key derived from the replaced refresh token and `APP_KEY`. The next refresh stores it, unless the connection was reconnected or disconnected in the meantime.
+
+- Recovery depends on that cache entry surviving, and on every process sharing the cache.
+- Rotating `APP_KEY` strands kept pairs until they expire.
+- If the cache fails too, the next call reports `invalid_grant` and the connection needs `exact:connect`.
+- When the cache cannot keep a pair whose write joins an open transaction on the token connection, the write goes ahead but is durable only once that transaction commits. If it rolls back, the package reports an `ExactTransportException` that says reconnection may be required.
 
 ## One lock store for every process
 
@@ -34,7 +64,9 @@ Two things lose what the store holds, kept pairs included:
 
 ## Locks outside your transactions
 
-A `database` store takes its locks on its `lock_connection`, else its `connection`, else your default connection. Other processes cannot see a lock taken inside an open transaction. So while that connection is inside a transaction, every Exact request is refused with `ExactConfigurationException` before it is sent, unless `sequential_requests` is off.
+A `database` store takes its locks on its `lock_connection`, else its `connection`, else your default connection. Other processes cannot see a lock taken inside an open transaction. So while that connection is inside a transaction, every Exact request is refused with `ExactConfigurationException` before it is sent, unless `sequential_requests` is off. A refresh is refused too.
+
+A refresh whose token write would join an open transaction is also refused while the store's own connection is inside a transaction, because the kept pair would roll back with it. Outside a transaction, a `database` store is never refused.
 
 Laravel's default `CACHE_STORE=database` with `EXACT_LOCK_STORE` unset is such a store: every Exact call inside `DB::transaction()` is refused. Pick one of these:
 
@@ -83,8 +115,10 @@ EXACT_DB_CONNECTION=exact
 
 - It must be a writer.
 - Set it before `php artisan migrate`: the published migration creates the table on this connection. An existing table does not move by itself; the [upgrade notes](../UPGRADING.md#from-alpha3-to-alpha4) describe the move (step 5).
-- On MySQL and MariaDB its session must run in UTC, as above. `exact:doctor` checks this.
+- On MySQL and MariaDB its session must run in UTC, as above: the package writes UTC wall clocks, and `timestamp` columns convert from the session time zone. `exact:doctor` checks this.
 - Every process must use the same value.
+
+Without it (null, the default) the tokens use your default connection. A token write inside an open transaction is then refused, unless an independent shared store keeps the pair. The OAuth callback refuses to store a first pair inside a transaction.
 
 ## Queues and Horizon
 
@@ -110,10 +144,25 @@ Exact allows one call at a time per app. More workers do not make more calls: th
 
 - **Timeouts.** Each call can wait up to `request_wait` seconds (default 60) for its turn and then take up to `timeout` seconds (default 30). A call that first refreshes the token takes longer. With the defaults it can take about 200 seconds: 20 for the credential lock, 60 + 30 for the token request and 60 + 30 for the call itself. That is far more than the 60 seconds `queue:work` allows by default. Give Exact jobs a timeout of about 240 seconds, as above. A job killed mid-request leaves a write with an unknown outcome.
 - **`retry_after`.** The queue connection's `retry_after` must exceed the job timeout. Otherwise a second worker starts a job that is still running, and a write can go out twice. Laravel's default for Redis is 90 (`REDIS_QUEUE_RETRY_AFTER`), which is too low. It applies to every queue on that connection: give the Exact queue a connection of its own if your other jobs need a lower value.
-- **Rate limits.** Add `RespectExactRateLimits` to every job that calls Exact. It releases the job until the limit resets, and each release counts as an attempt: give such jobs `retryUntil()` instead of a small `$tries`. See [Rate limits](../README.md#rate-limits).
+- **Rate limits.** Add `RespectExactRateLimits` to every job that calls Exact. It releases the job until the limit resets, and each release counts as an attempt: give such jobs `retryUntil()` instead of a small `$tries`. See [Rate limits](errors.md#rate-limits).
 - **Writes.** Record each write before it is sent and reconcile when its outcome is unknown. [writes-and-outcomes.md](writes-and-outcomes.md) shows a job that survives a killed worker.
-- **State.** Each job starts with fresh connections and reads the tokens from storage before every call. See [Octane and queues](../README.md#octane-and-queues).
-- **Scheduler.** Schedule `exact:refresh` so a quiet connection stays connected. See [Keep the connection alive](../README.md#keep-the-connection-alive).
+- **State.** The manager is bound as a scoped instance, under Octane too: each request and each queued job starts with fresh connections, and nothing about one connection leaks into another. Tokens are read from storage before every call, so all workers see a refresh by one of them.
+
+## Keep the connection alive
+
+Exact rotates the refresh token on every refresh, and an unused refresh token eventually expires. Refresh on a schedule so a quiet connection stays connected:
+
+```php
+// routes/console.php
+use Illuminate\Support\Facades\Schedule;
+
+Schedule::command('exact:refresh')->weekly();
+```
+
+- `exact:refresh` only asks Exact for a new pair when the access token has expired. When another worker refreshed a moment ago, it reports that the tokens are still valid and sends nothing.
+- `exact:refresh --force` refreshes early, but never within 570 seconds of the previous pair (30 seconds before its expiry). Exact only issues a new pair after that, and an earlier request may be refused and may cost the refresh token. Within that window `--force` sends nothing, says so and exits 0.
+- In code, `$exact->refresh()` returns whether it stored a new pair. `refresh(force: true)` follows the same floor.
+- Listen to `ExactDisconnected` to tell someone to run `exact:connect` again.
 
 ## Telescope and HTTP events
 
@@ -141,8 +190,9 @@ $second = $exact->division(7654321)->get('crm/Accounts', ['$select' => 'ID,Name'
 ```
 
 - `division()` returns a new `ExactConnection` for the same tokens, locks and request turn.
+- `get()`, `lazy()`, `post()`, `put()`, `delete()` and `refresh()` use a private picqer client for the connection and, for writes, its division. A client you keep from `picqer()`, `call()` or `model()` is separate: fetch a fresh one after a refresh.
 - Connections of one Exact app share the request turn and the rate-limit counters, whatever their names.
-- Give every environment its own Exact app. A staging server that shares the production app and user disconnects production. Use `allowed_divisions` to keep it away from production administrations; see [Security](../README.md#security).
+- Give every environment its own Exact app. A staging server that shares the production app and user disconnects production. Use `allowed_divisions` to keep it away from production administrations; see [Division guard](security.md#division-guard).
 - `exact:doctor` warns when two connections share `base_url` and `client_id`. That is only right when they are signed in as different Exact users.
 
 ## Custom token repositories
