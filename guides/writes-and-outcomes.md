@@ -70,6 +70,7 @@ use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Jobs\Middleware\RespectExactRateLimits;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Throwable;
 
 final class SendInvoiceToExact implements ShouldQueue
 {
@@ -111,7 +112,7 @@ final class SendInvoiceToExact implements ShouldQueue
         $attempt->refresh();
 
         try {
-            $invoice = Exact::connection()
+            $invoice = Exact::connection('default')
                 ->division($this->division)
                 ->post('salesinvoice/SalesInvoices', $attempt->payload);
         } catch (ExactRateLimitedException $e) {
@@ -122,7 +123,7 @@ final class SendInvoiceToExact implements ShouldQueue
             return;
         } catch (ExactException $e) {
             match ($e->outcome()) {
-                RequestOutcome::NotSent => $this->notSent($attempt),
+                RequestOutcome::NotSent => $this->notSent($attempt, $e),
                 RequestOutcome::Refused => $this->refused($attempt, $e),
                 RequestOutcome::Unknown => $this->unknown($attempt, $e->getMessage()),
             };
@@ -133,8 +134,27 @@ final class SendInvoiceToExact implements ShouldQueue
         $attempt->update(['status' => 'created', 'exact_id' => $invoice['InvoiceID']]);
     }
 
-    private function notSent(InvoiceAttempt $attempt): void
+    public function failed(?Throwable $e): void
     {
+        // Laravel failed the job, also before handle() once retryUntil() has passed.
+        $attempt = InvoiceAttempt::find($this->attemptId);
+
+        if ($attempt?->status === 'sending') {
+            // A run claimed it and never finished: it may have been sent.
+            $this->unknown($attempt, 'The job failed after its claim: '.$e?->getMessage());
+        }
+    }
+
+    private function notSent(InvoiceAttempt $attempt, ExactException $e): void
+    {
+        if ($e->getCode() >= 400 && $e->getCode() < 500) {
+            // Exact refused the token request, such as invalid_client. Every retry repeats it.
+            $attempt->update(['status' => 'pending', 'error' => $e->getMessage()]);
+            $this->fail($e);
+
+            return;
+        }
+
         // It never left: nothing exists in Exact. Put it back and send it later.
         $attempt->update(['status' => 'pending']);
         $this->release(60);
@@ -158,9 +178,14 @@ final class SendInvoiceToExact implements ShouldQueue
 
 What each outcome means for the attempt:
 
-- **`NotSent`.** The request never left, so sending it again is safe. Usually the cause passes by itself, such as a request that waited too long for its turn. An `ExactConfigurationException` or an `ExactNotConnectedException` without tokens stays `NotSent` until someone fixes the configuration or runs `exact:connect`. `retryUntil()` bounds the retries.
-- **`Refused`.** Exact answered and stored nothing. Sent again unchanged, the request is refused again, so the job fails instead of retrying. Fix the data, or reconnect after a 401, then set the attempt back to `pending`. A 429 is refused too; the job catches `ExactRateLimitedException` first and waits for `retryAt`.
+- **`NotSent`.** The request never left, so sending it again is safe. Usually the cause passes by itself, such as a request that waited too long for its turn. An `ExactConfigurationException` or an `ExactNotConnectedException` without tokens stays `NotSent` until someone fixes the configuration or runs `exact:connect`. `retryUntil()` bounds the retries. A `NotSent` whose `getCode()` is a 4xx status means Exact refused the token request, for example with `invalid_client` after the client secret changed. Every retry would repeat that refused request, so `notSent()` keeps the attempt `pending` with the error and fails the job. Fix the credentials, then retry the failed job with `php artisan queue:retry`.
+- **`Refused`.** Exact answered and stored nothing. Sent again unchanged, the request is refused again, so the job fails instead of retrying. Fix the data, or reconnect after a 401, then set the attempt back to `pending` and dispatch `SendInvoiceToExact` again. A 429 is refused too; the job catches `ExactRateLimitedException` first and waits for `retryAt`.
 - **`Unknown`.** The request may have taken effect: a timeout, a 5xx on a write, or an answer that could not be read. The attempt is marked `unknown` and reconciled. It is never sent again from the failed job.
+
+`retryUntil()` is fixed when the job is dispatched. A `NotSent` cause that lasts more than a day, a release that waits for the daily reset, or a worker that dies after the claim close to the deadline can outlast it. Laravel then fails the job before `handle()` runs, and calls `failed()`:
+
+- An attempt still `sending` may have gone out. `failed()` marks it `unknown` and dispatches a reconciliation.
+- An attempt still `pending` was never sent. Retry its failed job with `php artisan queue:retry`, which computes `retryUntil()` again.
 
 Keep one write per attempt. In a `call()` callback that makes several writes, `outcome()` describes only the request that failed: the writes before it may have taken effect.
 
@@ -172,24 +197,36 @@ Reconcile some minutes after the failure, not at once: if the request timed out 
 namespace App\Jobs;
 
 use App\Models\InvoiceAttempt;
+use DateTimeInterface;
+use Fridzema\Exact\Exceptions\ExactException;
+use Fridzema\Exact\Exceptions\ExactRateLimitedException;
+use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Jobs\Middleware\RespectExactRateLimits;
 use Fridzema\Exact\Support\OData;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Throwable;
 
 final class ReconcileInvoiceAttempt implements ShouldQueue
 {
     use Queueable;
-
-    // The cap for automatic resends, once you have confirmed the filter. See below.
-    private const MAX_SENDS = 3;
 
     public function __construct(public int $attemptId, public int $division) {}
 
     public function middleware(): array
     {
         return [RespectExactRateLimits::for('default', $this->division)];
+    }
+
+    public function retryUntil(): DateTimeInterface
+    {
+        return now()->addDay();
+    }
+
+    public function backoff(): array
+    {
+        return [60, 300, 900, 1800];
     }
 
     public function handle(): void
@@ -200,10 +237,26 @@ final class ReconcileInvoiceAttempt implements ShouldQueue
             return;
         }
 
-        $candidates = Exact::connection()->division($this->division)->get('salesinvoice/SalesInvoices', [
-            '$select' => 'InvoiceID,InvoiceNumber',
-            '$filter' => 'YourRef eq '.OData::string($attempt->reference),
-        ]);
+        try {
+            $candidates = Exact::connection('default')->division($this->division)->get('salesinvoice/SalesInvoices', [
+                '$select' => 'InvoiceID,InvoiceNumber',
+                '$filter' => 'YourRef eq '.OData::string($attempt->reference),
+            ]);
+        } catch (ExactRateLimitedException $e) {
+            $this->release($e->retryAt);
+
+            return;
+        } catch (ExactException $e) {
+            if ($e->outcome() !== RequestOutcome::Refused) {
+                throw $e; // Laravel tries again after backoff()
+            }
+
+            // Exact refused the search, such as a filter it does not accept. It is refused again.
+            $attempt->update(['status' => 'review', 'error' => $e->getMessage()]);
+            $this->fail($e);
+
+            return;
+        }
 
         if (count($candidates) === 1) {
             // Stored once: the write succeeded.
@@ -214,8 +267,18 @@ final class ReconcileInvoiceAttempt implements ShouldQueue
             $attempt->update(['status' => 'review', 'error' => "Exact holds these invoices for this reference: {$ids}"]);
         } else {
             // Not found. A person checks Exact and decides: a duplicate invoice is worse than a manual check.
+            // Once you have confirmed the filter, you may resend here instead while sends is below a cap, such as 3. See below.
             $attempt->update(['status' => 'review', 'error' => 'No invoice carries this reference; check Exact before sending it again.']);
         }
+    }
+
+    public function failed(?Throwable $e): void
+    {
+        // No reconciliation follows: a person checks Exact.
+        InvoiceAttempt::whereKey($this->attemptId)->where('status', 'unknown')->update([
+            'status' => 'review',
+            'error' => 'The reconciliation stopped: '.$e?->getMessage(),
+        ]);
     }
 }
 ```
@@ -224,7 +287,14 @@ The three cases:
 
 - **One candidate.** The write succeeded and only its answer was lost. Record the `InvoiceID` and stop.
 - **More than one.** The invoice exists twice: an earlier attempt was sent again by hand, or the reference was not unique. Do not delete one automatically. Hand the `InvoiceID`s to a person.
-- **None.** No invoice carries the reference. The write was not stored only if the endpoint filters on that field and the delay was long enough. The sample hands the attempt to a person, who checks Exact. To send it once more, the person sets it back to `pending` and dispatches `SendInvoiceToExact`, under the same reference, so a later reconciliation still finds every copy. Once you have confirmed that your endpoint filters on your correlation field, you may resend automatically in this case: set the attempt back to `pending` and dispatch `SendInvoiceToExact` while `sends` is below `MAX_SENDS`, and send it to `review` after that. A duplicate invoice is worse than a manual check.
+- **None.** No invoice carries the reference. The write was not stored only if the endpoint filters on that field and the delay was long enough. The sample hands the attempt to a person, who checks Exact. To send it once more, the person sets it back to `pending` and dispatches `SendInvoiceToExact`, under the same reference, so a later reconciliation still finds every copy. Once you have confirmed that your endpoint filters on your correlation field, you may resend automatically in this case: set the attempt back to `pending` and dispatch `SendInvoiceToExact` while `sends` is below a cap, such as 3, and send it to `review` after that. A duplicate invoice is worse than a manual check.
+
+When the search itself fails, the attempt still ends with a status:
+
+- A 429 waits for `retryAt`, as in the send job.
+- A refused search, such as a 400 on a filter that Exact does not accept, moves the attempt to `review` and fails the job. Sent again, it is refused again.
+- Any other failure is thrown, and Laravel tries again after `backoff()`, until `retryUntil()`.
+- When the job fails while the attempt is still `unknown`, `failed()` moves it to `review`.
 
 A failure that carries `exactMessage`, such as a validation message on a 500, is still `Unknown` and still reconciled. Keep the message on the attempt for the person who looks at it.
 
@@ -235,5 +305,5 @@ Exact limits repeated errors, to about 10 per hour. See Exact's [API limits](htt
 - Never let the queue retry a `Refused` write, except a 429 after its `retryAt`. Anything else fails the same way, and every try can count as an error. Fail the job, as `refused()` does above, and fix the data first.
 - Reconcile with a `$filter` on a collection: `get()` returns a list of rows, empty when nothing matches. Do not fetch records by their key to see whether they exist. If a missing key answers with a 4xx, every such probe counts.
 - Reconcile once per `Unknown`, after a delay. Do not poll in a loop.
-- After a 401 (`ExactNotConnectedException`), stop sending until the connection works again.
+- A 401 (`ExactNotConnectedException` with code 401) does not mark the connection disconnected, and the sample does not stop sending: every queued send still makes its request and ends `refused`. Pause your queue or your dispatching until the connection works again.
 - The package reads only the minute and daily rate-limit headers, so `rateLimits()` and `RespectExactRateLimits` do not track errors.
