@@ -21,4 +21,9 @@ final class ExactRejectedException extends ExactException
     ) {
         parent::__construct($message, $status, $previous);
     }
+
+    public function outcome(): RequestOutcome
+    {
+        return RequestOutcome::Refused;
+    }
 }

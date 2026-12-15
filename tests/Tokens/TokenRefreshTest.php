@@ -8,8 +8,10 @@ use Fridzema\Exact\Events\ExactTokenRefreshed;
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Exceptions\ExactNotConnectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
+use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Tokens\StoredTokens;
+use Fridzema\Exact\Tokens\TokenRefresher;
 use Fridzema\Exact\Tokens\TokenRepository;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Http\Client\Request;
@@ -151,4 +153,17 @@ it('two workers with an expiring pair make exactly one token request', function 
 
     Http::assertSentCount(1);
     expect($second->getAccessToken())->toBe('new-access');
+});
+
+it('stops the waiting request when picqer holds no token pair to store', function (): void {
+    storeTokens('old-access', 'old-refresh', 600);
+    $picqer = new Connection;
+    $picqer->setTokenExpires(time() + 600);
+
+    $thrown = thrownBy(fn () => (new TokenRefresher('default', app(TokenRepository::class)))->persist($picqer));
+
+    expect($thrown)->toBeInstanceOf(ExactTransportException::class)
+        ->and($thrown->outcome())->toBe(RequestOutcome::NotSent)
+        ->and($picqer->getTokenExpires())->toBe(0)
+        ->and(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('old-refresh');
 });

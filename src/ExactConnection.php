@@ -12,18 +12,24 @@ use Fridzema\Exact\Exceptions\ExactException;
 use Fridzema\Exact\Exceptions\ExactNotConnectedException;
 use Fridzema\Exact\Exceptions\ExactRateLimitedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
+use Fridzema\Exact\Http\Endpoint;
+use Fridzema\Exact\Http\EndpointKind;
 use Fridzema\Exact\Http\PicqerClientFactory;
+use Fridzema\Exact\Http\RequestContext;
 use Fridzema\Exact\RateLimits\RateLimits;
 use Fridzema\Exact\RateLimits\RateLimitStore;
 use Fridzema\Exact\Tokens\CredentialLock;
 use Fridzema\Exact\Tokens\TokenRefresher;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Generator;
+use GuzzleHttp\Psr7\Uri;
 use InvalidArgumentException;
+use LogicException;
 use Picqer\Financials\Exact\Connection;
 use Picqer\Financials\Exact\Model;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\UriInterface;
 use Throwable;
 
 /**
@@ -34,9 +40,17 @@ use Throwable;
  */
 final class ExactConnection
 {
-    private ?Connection $client = null;
+    /** The client consumers get from picqer(), call() and model(). */
+    private ?Connection $exposed = null;
 
-    private ?TokenRefresher $refresher = null;
+    private ?TokenRefresher $exposedRefresher = null;
+
+    /** The client of this class's own operations; consumers never receive it. */
+    private ?Connection $wrapper = null;
+
+    private ?TokenRefresher $wrapperRefresher = null;
+
+    private readonly RequestContext $context;
 
     public function __construct(
         private readonly ConnectionConfig $config,
@@ -49,6 +63,8 @@ final class ExactConnection
         if ($division !== null && ! $config->allows($division)) {
             throw new ExactConfigurationException($config->refusal($division));
         }
+
+        $this->context = new RequestContext;
     }
 
     /**
@@ -86,7 +102,7 @@ final class ExactConnection
      */
     public function salesInvoiceUrl(string $invoiceId): string
     {
-        if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $invoiceId) !== 1) {
+        if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i', $invoiceId) !== 1) {
             throw new InvalidArgumentException('An Exact InvoiceID is a GUID.');
         }
 
@@ -103,8 +119,14 @@ final class ExactConnection
      */
     public function webUrl(string $page, array $query = []): string
     {
-        if (preg_match('/^[A-Za-z0-9_]+\.aspx$/', $page) !== 1) {
+        if (preg_match('/^[A-Za-z0-9_]+\.aspx\z/', $page) !== 1) {
             throw new InvalidArgumentException("\"{$page}\" is not a page name of Exact's web app.");
+        }
+
+        foreach (array_keys($query) as $key) {
+            if (strcasecmp($key, '_Division_') === 0) {
+                throw new InvalidArgumentException('The division of a web link is the connection\'s own.');
+            }
         }
 
         $query = ['_Division_' => $this->divisionNumber(), ...$query];
@@ -124,7 +146,7 @@ final class ExactConnection
     {
         $url = $this->url($path);
 
-        return $this->call(fn (Connection $picqer): array => $this->rows($picqer->get($url, $query)));
+        return $this->run($this->wrapperClient(), fn (Connection $picqer): array => $this->rows($picqer->get($url, $query)));
     }
 
     /**
@@ -143,7 +165,7 @@ final class ExactConnection
         while ($url !== null) {
             $seen[$url] = true;
 
-            [$rows, $next] = $this->call(static function (Connection $picqer) use ($url, $query): array {
+            [$rows, $next] = $this->run($this->wrapperClient(), static function (Connection $picqer) use ($url, $query): array {
                 self::forgetNextLink($picqer);
                 $rows = $picqer->get($url, $query);
 
@@ -155,16 +177,17 @@ final class ExactConnection
                 throw new ExactTransportException('Exact answered a page request with something other than a collection.');
             }
 
+            // One yield per row, so keys keep counting up across pages. The rows go out
+            // before the next link is judged, so a refusal never costs the page in hand.
+            foreach ($rows as $row) {
+                yield is_array($row) ? $this->trimCodes($row) : $row;
+            }
+
             if (is_string($next) && isset($seen[$next])) {
                 throw new ExactTransportException('Exact sent the same next-page link twice.');
             }
 
-            $url = is_string($next) ? $this->checkedAbsoluteUrl($next, $this->config->baseUrl.'/api/v1/') : null;
-
-            // One yield per row, so keys keep counting up across pages.
-            foreach ($rows as $row) {
-                yield is_array($row) ? $this->trimCodes($row) : $row;
-            }
+            $url = is_string($next) ? $this->checkedAbsolute($next) : null;
         }
     }
 
@@ -178,7 +201,11 @@ final class ExactConnection
     {
         $url = $this->writePath($path);
 
-        return $this->call(fn (Connection $picqer): array => $this->rows($picqer->post($url, self::json($body))));
+        return $this->run($this->wrapperClient(), function (Connection $picqer) use ($url, $body): array {
+            $picqer->setDivision($this->divisionNumber());
+
+            return $this->rows($picqer->post($url, self::json($body)));
+        });
     }
 
     /**
@@ -191,7 +218,11 @@ final class ExactConnection
     {
         $url = $this->writePath($path);
 
-        return $this->call(fn (Connection $picqer): array => $this->rows($picqer->put($url, self::json($body))));
+        return $this->run($this->wrapperClient(), function (Connection $picqer) use ($url, $body): array {
+            $picqer->setDivision($this->divisionNumber());
+
+            return $this->rows($picqer->put($url, self::json($body)));
+        });
     }
 
     /**
@@ -201,7 +232,11 @@ final class ExactConnection
     {
         $url = $this->writePath($path);
 
-        $this->call(fn (Connection $picqer): mixed => $picqer->delete($url));
+        $this->run($this->wrapperClient(), function (Connection $picqer) use ($url): mixed {
+            $picqer->setDivision($this->divisionNumber());
+
+            return $picqer->delete($url);
+        });
     }
 
     /**
@@ -228,8 +263,8 @@ final class ExactConnection
     {
         $this->divisionNumber();
 
-        $picqer = $this->client();
-        $this->refresher()->load($picqer);
+        $picqer = $this->exposedClient();
+        $this->refresherOf($picqer)->load($picqer);
 
         return $picqer;
     }
@@ -247,26 +282,59 @@ final class ExactConnection
      */
     public function call(callable $callback): mixed
     {
-        $picqer = null;
+        return $this->run($this->exposedClient(), $callback);
+    }
+
+    /**
+     * @template T
+     *
+     * @param  callable(Connection): T  $callback
+     * @return T
+     *
+     * @throws ExactException
+     */
+    private function run(Connection $picqer, callable $callback): mixed
+    {
+        // A frame of its own, so a nested call cannot change what this one reports.
+        $this->context->begin();
 
         try {
-            $picqer = $this->client();
-            $this->refresher()->load($picqer);
+            $this->refresherOf($picqer)->load($picqer);
 
             return $callback($picqer);
         } catch (Throwable $exception) {
-            if ($this->errors->isInvalidGrant($exception) && $picqer instanceof Connection) {
+            if ($this->errors->isInvalidGrant($exception)) {
                 $this->markRefusedTokenDisconnected($picqer->getRefreshToken());
             }
 
-            $translated = $this->errors->translate($exception, $this->config->name);
+            $translated = $this->errors->translate($exception, $this->config->name, $this->context);
 
-            if ($translated instanceof ExactRateLimitedException) {
-                ExactRateLimited::dispatch($this->config->name, $this->division, $translated->retryAt, $translated->limit);
+            // A nested run() already reported the exception it hands back through translate().
+            if ($translated instanceof ExactRateLimitedException && ! self::inChain($exception, $translated)) {
+                $request = $this->errors->failedRequest($exception);
+                $division = $request instanceof RequestInterface ? Endpoint::tryParse($request->getUri())?->division : null;
+
+                ExactRateLimited::dispatch($this->config->name, $division, $translated->retryAt, $translated->limit);
             }
 
             throw $translated;
+        } finally {
+            $this->context->end();
         }
+    }
+
+    /**
+     * Whether $exception is $needle or wraps it.
+     */
+    private static function inChain(Throwable $exception, Throwable $needle): bool
+    {
+        for ($current = $exception; $current !== null; $current = $current->getPrevious()) {
+            if ($current === $needle) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -295,8 +363,10 @@ final class ExactConnection
     }
 
     /**
-     * Refresh the token pair when the access token has expired, or always with $force.
-     * Without $force, a pair another worker refreshed a moment ago is used as it is.
+     * Refresh the token pair when the access token has expired. $force also replaces a
+     * pair that has not expired, but only once Exact accepts a new one for it: from 570
+     * seconds after it was issued (TokenRefresher::MIN_SECONDS_BETWEEN_PAIRS). A younger
+     * pair, such as one another worker refreshed a moment ago, is used as it is.
      *
      * @return bool whether this call stored a new token pair
      *
@@ -304,17 +374,20 @@ final class ExactConnection
      */
     public function refresh(bool $force = false): bool
     {
-        return $this->call(function (Connection $picqer) use ($force): bool {
-            $before = $this->refresher()->refreshes();
+        return $this->run($this->wrapperClient(), function (Connection $picqer) use ($force): bool {
+            $refresher = $this->refresherOf($picqer);
+            $before = $refresher->refreshes();
 
             if ($force) {
-                $this->refresher()->forceNextRefresh();
+                // Makes picqer enter its refresh path, where the refresher decides whether
+                // the stored pair may be replaced yet.
+                $refresher->forceNextRefresh();
                 $picqer->setTokenExpires(0);
             }
 
             $picqer->checkOrAcquireAccessToken();
 
-            return $this->refresher()->refreshes() > $before;
+            return $refresher->refreshes() > $before;
         });
     }
 
@@ -326,12 +399,47 @@ final class ExactConnection
         return $this->rateLimits->get($this->config->name, $this->divisionNumber());
     }
 
-    private function client(): Connection
+    private function exposedClient(): Connection
     {
-        if ($this->client instanceof Connection) {
-            return $this->client;
+        if ($this->exposed instanceof Connection) {
+            return $this->exposed;
         }
 
+        $this->exposedRefresher = $this->newRefresher();
+
+        return $this->exposed = $this->makeClient($this->exposedRefresher);
+    }
+
+    /**
+     * Each client has a refresher of its own, so the state of one credential acquisition
+     * (lock, the token it replaces) cannot leak into the other. They coordinate through
+     * the credential lock and the token store, like two workers.
+     */
+    private function wrapperClient(): Connection
+    {
+        if ($this->wrapper instanceof Connection) {
+            return $this->wrapper;
+        }
+
+        $this->wrapperRefresher = $this->newRefresher();
+
+        return $this->wrapper = $this->makeClient($this->wrapperRefresher);
+    }
+
+    private function refresherOf(Connection $picqer): TokenRefresher
+    {
+        $refresher = $picqer === $this->wrapper ? $this->wrapperRefresher : $this->exposedRefresher;
+
+        return $refresher ?? throw new LogicException('An Exact client has no token refresher.');
+    }
+
+    private function newRefresher(): TokenRefresher
+    {
+        return new TokenRefresher($this->config->name, $this->tokens, $this->context);
+    }
+
+    private function makeClient(TokenRefresher $refresher): Connection
+    {
         $client = new Connection;
         $client->setBaseUrl($this->config->baseUrl);
         $client->setExactClientId($this->config->clientId);
@@ -345,20 +453,28 @@ final class ExactConnection
 
         $client->setClient($this->clients->make(
             function (ResponseInterface $response, RequestInterface $request): void {
-                $division = $this->requestDivision($request) ?? $this->division;
+                // Only the division the request was sent to: a request without one has no counters.
+                $division = Endpoint::tryParse($request->getUri())?->division;
 
                 if (is_int($division)) {
                     // Best effort: a cache outage must not turn a successful call into an error.
                     rescue(fn () => $this->rateLimits->record($this->config->name, $division, $response));
                 }
             },
-            $this->guard(...),
+            function (RequestInterface $request): void {
+                // Token requests belong to the credential acquisition that started them.
+                if (! Endpoint::isTokenRequest($request)) {
+                    $this->context->requesting();
+                }
+
+                $this->guard($request);
+            },
             config('exact.sequential_requests', true) === false ? null : $this->config->sequenceKey(),
         ));
-        $this->refresher()->attach($client);
+        $refresher->attach($client);
 
-        // Tokens are loaded by call() and picqer() before every use.
-        return $this->client = $client;
+        // Tokens are loaded by run() and picqer() before every use.
+        return $client;
     }
 
     /**
@@ -371,68 +487,42 @@ final class ExactConnection
     private function guard(RequestInterface $request): void
     {
         $uri = $request->getUri();
-        $base = parse_url($this->config->baseUrl);
-        $scheme = is_array($base) ? ($base['scheme'] ?? '') : '';
-        $host = is_array($base) ? ($base['host'] ?? '') : '';
-        $port = is_array($base) ? ($base['port'] ?? null) : null;
 
-        if (strcasecmp($uri->getScheme(), $scheme) !== 0 || strcasecmp($uri->getHost(), $host) !== 0 || $uri->getPort() !== $port) {
-            throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" only calls {$this->config->baseUrl}.");
+        if (! $this->isOwnHost($uri)) {
+            throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" only calls its own Exact host.");
         }
 
-        if ($uri->getPath() === '/api/oauth2/token' || self::namesNoDivision($uri->getPath())) {
+        $endpoint = Endpoint::parse($uri);
+
+        if ($endpoint->kind === EndpointKind::Token || $endpoint->kind === EndpointKind::User) {
             return;
         }
 
-        $division = $this->requestDivision($request);
-
-        if ($division === null) {
+        if ($endpoint->division === null) {
             if ($this->config->restrictsDivisions()) {
-                throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" restricts divisions and refuses {$uri->getPath()}, which names no division.");
+                throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" restricts divisions and refuses a request that names no division.");
             }
 
             return;
         }
 
-        if (! $this->config->allows($division)) {
-            throw new ExactConfigurationException($this->config->refusal($division));
+        if (! $this->config->allows($endpoint->division)) {
+            throw new ExactConfigurationException($this->config->refusal($endpoint->division));
         }
     }
 
     /**
-     * The division a request is for: in the REST path (beta paths included), or in the
-     * _Division_ parameter of picqer's XML and file addresses.
+     * Whether an address is on this connection's Exact host: same scheme, host and port,
+     * and nobody's credentials in front of the host.
      */
-    private function requestDivision(RequestInterface $request): ?int
+    private function isOwnHost(UriInterface $uri): bool
     {
-        $uri = $request->getUri();
+        $base = new Uri($this->config->baseUrl);
 
-        if (preg_match('#^/api/v1/(?:beta/)?(\d+)(?:/|$)#', $uri->getPath(), $match) === 1) {
-            return (int) $match[1];
-        }
-
-        parse_str($uri->getQuery(), $query);
-
-        foreach ($query as $key => $value) {
-            if (strcasecmp((string) $key, '_Division_') === 0 && is_string($value) && ctype_digit($value)) {
-                return (int) $value;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * REST endpoints that belong to the user rather than to a division.
-     */
-    private static function namesNoDivision(string $path): bool
-    {
-        return preg_match('#^/api/v1/(?:current/|system/Users(?:$|[(/?]))#', $path) === 1;
-    }
-
-    private function refresher(): TokenRefresher
-    {
-        return $this->refresher ??= new TokenRefresher($this->config->name, $this->tokens);
+        return $uri->getUserInfo() === ''
+            && strcasecmp($uri->getScheme(), $base->getScheme()) === 0
+            && strcasecmp($uri->getHost(), $base->getHost()) === 0
+            && $uri->getPort() === $base->getPort();
     }
 
     /**
@@ -446,7 +536,7 @@ final class ExactConnection
         $api = $this->config->baseUrl.'/api/v1/';
 
         if (preg_match('#^https?://#i', $path) === 1) {
-            return $this->checkedAbsoluteUrl($path, $api);
+            return $this->checkedAbsolute($path);
         }
 
         if (str_starts_with($path, 'current/')) {
@@ -463,25 +553,24 @@ final class ExactConnection
     /**
      * An absolute URL is only sent when it points at this connection's Exact API and at
      * an allowed division, so neither the token nor a request can leave that boundary.
+     * The refusal says why, never where.
      */
-    private function checkedAbsoluteUrl(string $url, string $api): string
+    private function checkedAbsolute(string $url): string
     {
-        if (strncasecmp($url, $api, strlen($api)) !== 0) {
-            throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" only calls URLs under {$api}.");
+        try {
+            $uri = new Uri($url);
+        } catch (InvalidArgumentException) {
+            throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" only calls URLs under its own Exact API.");
         }
 
-        $segment = explode('/', substr($url, strlen($api)), 2)[0];
+        $endpoint = $this->isOwnHost($uri) ? Endpoint::parse($uri) : null;
 
-        if ($segment === 'current') {
-            return $url;
+        if ($endpoint === null || ! in_array($endpoint->kind, [EndpointKind::Rest, EndpointKind::Beta, EndpointKind::User], true)) {
+            throw new ExactConfigurationException("Exact connection \"{$this->config->name}\" only calls URLs under its own Exact API.");
         }
 
-        if (! ctype_digit($segment)) {
-            throw new ExactConfigurationException("The Exact URL {$url} names no division.");
-        }
-
-        if (! $this->config->allows((int) $segment)) {
-            throw new ExactConfigurationException($this->config->refusal((int) $segment));
+        if ($endpoint->division !== null && ! $this->config->allows($endpoint->division)) {
+            throw new ExactConfigurationException($this->config->refusal($endpoint->division));
         }
 
         return $url;

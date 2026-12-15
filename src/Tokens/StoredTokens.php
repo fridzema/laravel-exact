@@ -21,6 +21,39 @@ final readonly class StoredTokens
         public ?string $lastError = null,
     ) {}
 
+    /**
+     * The pair in a decoded token answer, expiring after its expires_in, or null when the
+     * answer holds no usable pair: both tokens non-empty strings and a positive lifetime.
+     *
+     * @internal
+     */
+    public static function fromTokenAnswer(mixed $data): ?self
+    {
+        if (! is_array($data)) {
+            return null;
+        }
+
+        $accessToken = $data['access_token'] ?? null;
+        $refreshToken = $data['refresh_token'] ?? null;
+        $lifetime = $data['expires_in'] ?? null;
+
+        if (is_string($lifetime) && preg_match('/^\d+$/', $lifetime) === 1) {
+            $lifetime = (int) $lifetime;
+        }
+
+        if (! is_string($accessToken) || $accessToken === ''
+            || ! is_string($refreshToken) || $refreshToken === ''
+            || ! is_int($lifetime) || $lifetime <= 0) {
+            return null;
+        }
+
+        return new self(
+            accessToken: $accessToken,
+            refreshToken: $refreshToken,
+            expiresAt: CarbonImmutable::now()->addSeconds($lifetime),
+        );
+    }
+
     public function isDisconnected(): bool
     {
         return $this->disconnectedAt !== null;

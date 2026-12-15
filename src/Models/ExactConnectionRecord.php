@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Fridzema\Exact\Models;
 
 use Carbon\CarbonImmutable;
+use Fridzema\Exact\Models\Casts\UtcDateTime;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -28,18 +29,25 @@ final class ExactConnectionRecord extends Model
 
     protected $hidden = ['access_token', 'refresh_token'];
 
+    public function getConnectionName(): ?string
+    {
+        $connection = config('exact.database_connection');
+
+        return is_string($connection) && $connection !== '' ? $connection : null;
+    }
+
     /**
-     * @return array<string, string>
+     * @return array<string, class-string|string>
      */
     protected function casts(): array
     {
         return [
             'access_token' => 'encrypted',
             'refresh_token' => 'encrypted',
-            'expires_at' => 'immutable_datetime',
-            'connected_at' => 'immutable_datetime',
-            'refreshed_at' => 'immutable_datetime',
-            'disconnected_at' => 'immutable_datetime',
+            'expires_at' => UtcDateTime::class,
+            'connected_at' => UtcDateTime::class,
+            'refreshed_at' => UtcDateTime::class,
+            'disconnected_at' => UtcDateTime::class,
         ];
     }
 }

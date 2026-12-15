@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace Fridzema\Exact\Tokens;
 
+use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
+use Fridzema\Exact\Exceptions\RequestOutcome;
+use Fridzema\Exact\Http\PicqerClientFactory;
 use Fridzema\Exact\Support\ExactCache;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Throwable;
 
 /**
  * The one lock around every change to a connection's credentials: a token refresh,
@@ -21,16 +25,22 @@ final class CredentialLock
     /**
      * Acquire the lock, waiting up to WAIT_SECONDS for another holder.
      *
-     * @throws ExactTransportException when another holder keeps it too long
+     * @throws ExactTransportException when another holder keeps it too long; whatever
+     *                                 waited on the lock was not sent
      */
     public static function acquire(string $connection): Lock
     {
-        $lock = ExactCache::lockProvider()->lock("exact:refresh:{$connection}", self::seconds());
-
         try {
+            $lock = ExactCache::lockProvider()->lock("exact:refresh:{$connection}", self::seconds());
             $lock->block(self::WAIT_SECONDS);
         } catch (LockTimeoutException $exception) {
-            throw new ExactTransportException("Timed out waiting for another change to the tokens of Exact connection \"{$connection}\".", 0, $exception);
+            throw new ExactTransportException("Timed out waiting for another change to the tokens of Exact connection \"{$connection}\".", previous: $exception, outcome: RequestOutcome::NotSent);
+        } catch (ExactConfigurationException $exception) {
+            throw $exception;
+        } catch (Throwable $exception) {
+            report($exception);
+
+            throw new ExactTransportException('The tokens could not be coordinated because the lock backend failed.', outcome: RequestOutcome::NotSent);
         }
 
         return $lock;
@@ -56,13 +66,15 @@ final class CredentialLock
     }
 
     /**
-     * The lock must outlive the slowest token request, or a second worker could refresh
-     * with a refresh token Exact has already rotated and disconnect the connection.
+     * The lock must outlive the slowest refresh: the wait for the request turn, the token
+     * request with its connect timeout, and storing the new tokens. Otherwise a second
+     * worker could refresh with a refresh token Exact has already rotated and disconnect
+     * the connection.
+     *
+     * @throws ExactConfigurationException when the timeout or the request wait is invalid
      */
     public static function seconds(): int
     {
-        $timeout = config('exact.timeout');
-
-        return max(30, (is_int($timeout) ? $timeout : 30) + 15);
+        return PicqerClientFactory::requestWait() + PicqerClientFactory::timeout() + PicqerClientFactory::CONNECT_TIMEOUT + 30;
     }
 }

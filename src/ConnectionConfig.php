@@ -50,11 +50,11 @@ final readonly class ConnectionConfig
             throw new ExactConfigurationException("Exact connection \"{$name}\" needs client_id, client_secret and redirect_uri.");
         }
 
-        $baseUrl = self::string($config['base_url'] ?? null);
+        $baseUrl = self::baseUrl($name, self::string($config['base_url'] ?? null));
 
         return new self(
             name: $name,
-            baseUrl: rtrim($baseUrl === '' ? 'https://start.exactonline.nl' : $baseUrl, '/'),
+            baseUrl: $baseUrl,
             clientId: $clientId,
             clientSecret: $clientSecret,
             redirectUri: $redirectUri,
@@ -62,6 +62,37 @@ final readonly class ConnectionConfig
             allowedDivisions: self::allowedDivisions($name, $config['allowed_divisions'] ?? null),
             requireAllowedDivisions: self::flag($name, 'require_allowed_divisions', $config['require_allowed_divisions'] ?? null),
         );
+    }
+
+    /**
+     * https://host[:port] with nothing after it. Plain http is for a local test server only.
+     */
+    private static function baseUrl(string $name, string $baseUrl): string
+    {
+        if ($baseUrl === '') {
+            return 'https://start.exactonline.nl';
+        }
+
+        $refusal = "Exact connection \"{$name}\" needs an https base_url without a path.";
+        $parts = parse_url($baseUrl);
+
+        if (! is_array($parts)) {
+            throw new ExactConfigurationException($refusal);
+        }
+
+        $scheme = strtolower($parts['scheme'] ?? '');
+        $host = strtolower($parts['host'] ?? '');
+        $local = in_array($host, ['127.0.0.1', 'localhost', '[::1]'], true);
+        $secure = $scheme === 'https' || ($scheme === 'http' && $local);
+        $originOnly = in_array($parts['path'] ?? '', ['', '/'], true)
+            && ! isset($parts['query']) && ! isset($parts['fragment']) && ! isset($parts['user']) && ! isset($parts['pass'])
+            && preg_match('/[?#@\\\\]/', $baseUrl) !== 1;
+
+        if ($host === '' || ! $secure || ! $originOnly) {
+            throw new ExactConfigurationException($refusal);
+        }
+
+        return rtrim($baseUrl, '/');
     }
 
     /**

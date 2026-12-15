@@ -7,6 +7,7 @@ use Fridzema\Exact\ConnectionConfig;
 use Fridzema\Exact\Events\ExactDisconnected;
 use Fridzema\Exact\Exceptions\ExactConfigurationException;
 use Fridzema\Exact\Exceptions\ExactNotConnectedException;
+use Fridzema\Exact\Exceptions\ExactRejectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Support\ExactCache;
@@ -80,8 +81,14 @@ describe('the outbound guard', function (): void {
         Http::fake();
         $exact = Exact::connection();
 
-        expect(fn () => $exact->call(fn (Connection $picqer): mixed => $picqer->downloadFile('https://evil.example/docs/file.pdf')))
-            ->toThrow(ExactConfigurationException::class, 'only calls https://start.exactonline.nl.');
+        try {
+            $exact->call(fn (Connection $picqer): mixed => $picqer->downloadFile('https://evil.example/docs/file.pdf'));
+        } catch (ExactConfigurationException $exception) {
+            expect($exception->getMessage())->toBe('Exact connection "default" only calls its own Exact host.')
+                ->and($exception->getMessage())->not->toContain('evil.example');
+        }
+
+        expect(isset($exception))->toBeTrue();
         Http::assertNothingSent();
     });
 
@@ -95,8 +102,15 @@ describe('the outbound guard', function (): void {
         config()->set('exact.connections.default.allowed_divisions', [1]);
         app()->forgetScopedInstances();
 
-        expect(fn () => Exact::connection()->call(fn (Connection $picqer): mixed => $picqer->downloadFile($file)))
-            ->toThrow(ExactConfigurationException::class, 'names no division');
+        try {
+            Exact::connection()->call(fn (Connection $picqer): mixed => $picqer->downloadFile($file));
+        } catch (ExactConfigurationException $exception) {
+            expect($exception->getMessage())->toBe('Exact connection "default" restricts divisions and refuses a request that names no division.')
+                ->and($exception->getMessage())->not->toContain('SysAttachment')
+                ->and($exception->getMessage())->not->toContain('abc');
+        }
+
+        expect(isset($exception))->toBeTrue();
         Http::assertSentCount(1);
     });
 
@@ -109,10 +123,10 @@ describe('the outbound guard', function (): void {
         Http::assertSentCount(1);
     });
 
-    it('does not follow redirects', function (): void {
+    it('does not follow redirects and rejects them', function (): void {
         Http::fake(['*' => Http::response('', 302, ['Location' => 'https://evil.example/steal'])]);
 
-        expect(fn () => Exact::connection()->get('crm/Accounts'))->toThrow(ExactTransportException::class);
+        expect(fn () => Exact::connection()->get('crm/Accounts'))->toThrow(ExactRejectedException::class);
         Http::assertSentCount(1);
     });
 });
@@ -212,7 +226,7 @@ describe('credential changes', function (): void {
         ]);
 
         expect(fn () => Exact::connection()->get('crm/Accounts'))
-            ->toThrow(ExactTransportException::class, 'It is kept in the cache and stored on the next refresh.');
+            ->toThrow(ExactTransportException::class, 'The pair is kept and will be stored on the next call.');
         expect($tokens->get('default')?->refreshToken)->toBe('old-refresh');
 
         app()->forgetScopedInstances();
@@ -221,7 +235,7 @@ describe('credential changes', function (): void {
             ->and($tokens->get('default')?->refreshToken)->toBe('new-refresh');
         // One token request in total: the old refresh token was never sent again.
         Http::assertSent(fn (Request $request): bool => $request->url() === COORD_BASE.'/api/oauth2/token');
-        expect(collect(Http::recorded())->filter(fn (array $pair): bool => $pair[0]->url() === COORD_BASE.'/api/oauth2/token'))->toHaveCount(1);
+        expect(Http::recorded(fn (Request $request): bool => $request->url() === COORD_BASE.'/api/oauth2/token'))->toHaveCount(1);
     });
 
     it('does not restore a kept pair over a reconnect', function (): void {

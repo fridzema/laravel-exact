@@ -123,3 +123,32 @@ describe('require_allowed_divisions', function (): void {
         Http::assertNothingSent();
     });
 });
+
+it('accepts an https base_url without a path', function (string $baseUrl, string $expected): void {
+    config()->set('exact.connections.default.base_url', $baseUrl);
+
+    expect(ConnectionConfig::fromConfig('default')->baseUrl)->toBe($expected);
+})->with([
+    'host' => ['https://start.exactonline.nl', 'https://start.exactonline.nl'],
+    'trailing slash' => ['https://start.exactonline.be/', 'https://start.exactonline.be'],
+    'port' => ['https://start.exactonline.nl:8443', 'https://start.exactonline.nl:8443'],
+    'loopback address' => ['http://127.0.0.1:8791', 'http://127.0.0.1:8791'],
+    'localhost' => ['http://localhost', 'http://localhost'],
+    'IPv6 loopback' => ['http://[::1]:8791', 'http://[::1]:8791'],
+]);
+
+it('refuses a base_url that is not an https host', function (string $baseUrl): void {
+    config()->set('exact.connections.default.base_url', $baseUrl);
+
+    expect(fn () => ConnectionConfig::fromConfig('default'))
+        ->toThrow(ExactConfigurationException::class, 'Exact connection "default" needs an https base_url without a path.');
+})->with([
+    'plain http' => ['http://start.exactonline.nl'],
+    'a path' => ['https://start.exactonline.nl/sub'],
+    'a query' => ['https://start.exactonline.nl?a=b'],
+    'a fragment' => ['https://start.exactonline.nl#a'],
+    'user info' => ['https://user:pass@start.exactonline.nl'],
+    'another scheme' => ['ftp://start.exactonline.nl'],
+    'no scheme' => ['start.exactonline.nl'],
+    'no host' => ['https://'],
+]);

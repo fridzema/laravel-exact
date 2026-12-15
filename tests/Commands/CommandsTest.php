@@ -9,6 +9,16 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Http;
 
+beforeEach(function (): void {
+    $this->originalZone = date_default_timezone_get();
+    $this->originalNow = CarbonImmutable::getTestNow();
+});
+
+afterEach(function (): void {
+    date_default_timezone_set($this->originalZone);
+    CarbonImmutable::setTestNow($this->originalNow);
+});
+
 function connectDefault(int $secondsLeft = 600): void
 {
     app(TokenRepository::class)->store('default', new StoredTokens('access', 'refresh', CarbonImmutable::now()->addSeconds($secondsLeft)));
@@ -24,6 +34,20 @@ it('shows the status of a connected connection', function (): void {
     expect($exitCode)->toBe(0)
         ->and($output)->toMatch('/Connected\s+\|\s+yes/')
         ->and($output)->toMatch('/Current division in Exact\s+\|\s+42/');
+});
+
+it('shows the stored instants in the application timezone with their offset', function (): void {
+    config(['app.timezone' => 'Europe/Amsterdam']);
+    date_default_timezone_set('Europe/Amsterdam');
+    CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-14 12:00:00', 'UTC'));
+    connectDefault(600);
+    Http::fake(['https://start.exactonline.nl/api/v1/current/Me*' => Http::response(['d' => ['results' => [['CurrentDivision' => 42]]]])]);
+
+    Artisan::call('exact:status');
+    $output = Artisan::output();
+
+    expect($output)->toMatch('/Connected at\s+\|\s+2026-12-14T13:00:00\+01:00/')
+        ->and($output)->toMatch('/Token expires\s+\|\s+2026-12-14T13:10:00\+01:00/');
 });
 
 it('fails the status of a connection without tokens', function (): void {
@@ -78,15 +102,29 @@ it('refreshes an expired pair', function (): void {
     expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('next-refresh');
 });
 
-it('refreshes a valid pair with --force', function (): void {
+it('refreshes a valid pair with --force once it is old enough', function (): void {
     connectDefault(600);
     fakeNextTokens();
+    $this->travel(571)->seconds();
 
     $this->artisan('exact:refresh', ['--force' => true])
         ->expectsOutputToContain('Refreshed')
         ->assertSuccessful();
 
     expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('next-refresh');
+});
+
+it('explains the 570-second restriction when --force comes too early', function (): void {
+    connectDefault(600);
+    fakeNextTokens();
+
+    $this->artisan('exact:refresh', ['--force' => true])
+        ->expectsOutputToContain('570 seconds')
+        ->doesntExpectOutputToContain('still valid')
+        ->assertSuccessful();
+
+    Http::assertNothingSent();
+    expect(app(TokenRepository::class)->get('default')?->refreshToken)->toBe('refresh');
 });
 
 it('fails the refresh when not connected', function (): void {

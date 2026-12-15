@@ -3,12 +3,17 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Fridzema\Exact\Events\ExactRateLimited;
+use Fridzema\Exact\ExactConnection;
+use Fridzema\Exact\Exceptions\ExactRateLimitedException;
+use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Jobs\Middleware\RespectExactRateLimits;
 use Fridzema\Exact\RateLimits\RateLimitStore;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Picqer\Financials\Exact\Connection;
 
@@ -138,8 +143,85 @@ it('passes a job through when limits are unknown or reset', function (): void {
 it('still returns the answer when the rate limits cannot be stored', function (): void {
     config()->set('cache.stores.broken', ['driver' => 'database', 'table' => 'missing_cache_table', 'lock_table' => 'missing_lock_table']);
     config()->set('exact.lock_store', 'broken');
+    // A failing lock backend now refuses the request; this test is about the limit store.
+    config()->set('exact.sequential_requests', false);
     app()->forgetScopedInstances();
     Http::fake(['*' => Http::response(['d' => ['results' => [['ID' => 'a']]]], 200, limitHeaders(5, CarbonImmutable::now()->addSeconds(30)))]);
 
     expect(Exact::connection()->get('crm/Accounts'))->toBe([['ID' => 'a']]);
+});
+
+it('attributes a rate-limited request to the division it was sent to', function (): void {
+    Event::fake([ExactRateLimited::class]);
+    Http::fakeSequence()->push('', 429)->push('', 429);
+
+    $connection = Exact::connection();
+
+    foreach (['current/Me', 'https://start.exactonline.nl/api/v1/2/crm/Accounts'] as $path) {
+        try {
+            $connection->call(fn (Connection $picqer): mixed => $picqer->get($path));
+        } catch (ExactRateLimitedException) {
+        }
+    }
+
+    expect(Event::dispatched(ExactRateLimited::class)->map(fn (array $arguments): ?int => $arguments[0]->division)->all())->toBe([null, 2]);
+});
+
+it('fires ExactRateLimited once for a rate-limited get() inside call()', function (): void {
+    Event::fake([ExactRateLimited::class]);
+    Http::fake(['*' => Http::response('', 429)]);
+    $connection = Exact::connection();
+
+    expect(fn () => $connection->call(fn (): array => $connection->get('crm/Accounts')))
+        ->toThrow(ExactRateLimitedException::class);
+
+    Event::assertDispatchedTimes(ExactRateLimited::class, 1);
+});
+
+it('fires ExactRateLimited once when the consumer wraps the rate-limit exception', function (): void {
+    Event::fake([ExactRateLimited::class]);
+    Http::fake(['*' => Http::response('', 429)]);
+    $connection = Exact::connection();
+
+    expect(fn () => $connection->call(function () use ($connection): array {
+        try {
+            return $connection->get('crm/Accounts');
+        } catch (ExactRateLimitedException $inner) {
+            throw new RuntimeException('wrapped', 0, $inner);
+        }
+    }))->toThrow(ExactRateLimitedException::class);
+
+    Event::assertDispatchedTimes(ExactRateLimited::class, 1);
+});
+
+it('fires ExactRateLimited once when the token endpoint answers 429', function (Closure $request): void {
+    Event::fake([ExactRateLimited::class]);
+    app(TokenRepository::class)->store('default', new StoredTokens('access', 'refresh', CarbonImmutable::now()->subMinute()));
+    Http::fake(['https://start.exactonline.nl/api/oauth2/token' => Http::response('', 429)]);
+    $connection = Exact::connection();
+
+    $exception = null;
+
+    try {
+        $request($connection);
+    } catch (ExactRateLimitedException $caught) {
+        $exception = $caught;
+    }
+
+    expect($exception)->toBeInstanceOf(ExactRateLimitedException::class)
+        ->and($exception?->outcome())->toBe(RequestOutcome::NotSent);
+    Event::assertDispatchedTimes(ExactRateLimited::class, 1);
+    expect(Event::dispatched(ExactRateLimited::class)->map(fn (array $arguments): ?int => $arguments[0]->division)->all())->toBe([null]);
+})->with([
+    'plain' => [fn (ExactConnection $connection): array => $connection->get('crm/Accounts')],
+    'nested in call()' => [fn (ExactConnection $connection): mixed => $connection->call(fn (): array => $connection->get('crm/Accounts'))],
+]);
+
+it('records no counters for a request without a division', function (): void {
+    $now = CarbonImmutable::now()->startOfSecond();
+    Http::fakeSequence()->push(['d' => []], 200, limitHeaders(59, $now->addSeconds(50)));
+
+    Exact::connection()->call(fn (Connection $picqer): mixed => $picqer->get('current/Me'));
+
+    expect(Exact::connection()->rateLimits()->minutelyRemaining)->toBeNull();
 });

@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - '**.php'
+      - '**.php.stub'
       - '.github/workflows/run-tests.yml'
       - 'phpunit.xml.dist'
       - 'composer.json'
@@ -11,14 +12,22 @@ on:
   pull_request:
     paths:
       - '**.php'
+      - '**.php.stub'
       - '.github/workflows/run-tests.yml'
       - 'phpunit.xml.dist'
       - 'composer.json'
       - 'composer.lock'
+  workflow_call:
 
+permissions:
+  contents: read
+
+# Direct runs and runs called from the release workflow get separate groups: a called
+# run reports event_name as the caller's event (workflow_dispatch), so a release can
+# neither cancel nor be cancelled by a push or pull request run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: run-tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   test:
@@ -28,14 +37,21 @@ jobs:
       fail-fast: true
       matrix:
         os: [ubuntu-latest]
-        php: [8.5, 8.4, 8.3]
+        php: [8.6, 8.5, 8.4, 8.3]
         laravel: [13.*, 12.*]
         stability: [prefer-lowest, prefer-stable]
+        # Laravel 12's own code raises PHP 8.6 deprecations; Laravel 13 is tested on 8.6.
+        exclude:
+          - php: 8.6
+            laravel: 12.*
         include:
           - laravel: 13.*
             testbench: 11.*
           - laravel: 12.*
             testbench: 10.*
+          # Released test tools do not declare PHP 8.6 yet; the suite runs on it.
+          - php: 8.6
+            composer-flags: --ignore-platform-req=php+
 
     name: P${{ matrix.php }} - L${{ matrix.laravel }} - ${{ matrix.stability }} - ${{ matrix.os }}
 
@@ -58,13 +74,71 @@ jobs:
       - name: Install dependencies
         run: |
           composer require "laravel/framework:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --no-update
-          composer update --${{ matrix.stability }} --prefer-dist --no-interaction
+          composer update --${{ matrix.stability }} --prefer-dist --no-interaction ${{ matrix.composer-flags }}
 
       - name: List Installed Dependencies
         run: composer show -D
 
       - name: Execute tests
-        run: vendor/bin/pest --ci
+        run: composer test -- --ci
+
+  # The package against Redis, Postgres, worker processes and a fake Exact server. The
+  # services are always there, so a skipped or empty run fails.
+  integration:
+    name: Integration - Redis 7, Postgres 17, processes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: exact
+          POSTGRES_PASSWORD: exact
+          POSTGRES_DB: exact_it
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U exact -d exact_it"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: exact_it
+      DB_USERNAME: exact
+      DB_PASSWORD: exact
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: dom, curl, libxml, mbstring, zip, pcntl, posix, pdo, pdo_pgsql, pgsql, sqlite, pdo_sqlite, bcmath, intl, fileinfo
+          coverage: none
+
+      - name: Install dependencies
+        run: composer update --prefer-stable --prefer-dist --no-interaction
+
+      - name: Execute integration tests
+        run: composer test:integration -- --ci --fail-on-skipped --fail-on-empty-test-suite
 
   consumer-install:
     name: Install into a fresh Laravel app

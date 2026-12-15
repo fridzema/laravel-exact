@@ -9,7 +9,7 @@ use Carbon\CarbonImmutable;
 /**
  * Keeps tokens in memory. Used by Exact::fake(); not for production.
  */
-final class InMemoryTokenRepository implements TokenRepository
+final class InMemoryTokenRepository implements ConditionalTokenRepository
 {
     /** @var array<string, StoredTokens> */
     private array $tokens = [];
@@ -32,6 +32,22 @@ final class InMemoryTokenRepository implements TokenRepository
             connectedAt: $isFirstConnection ? $now : $previous->connectedAt,
             refreshedAt: $isFirstConnection ? null : $now,
         );
+    }
+
+    /**
+     * Atomic within one process, which is all an in-memory store is shared by.
+     */
+    public function replace(string $name, string $expectedRefreshToken, StoredTokens $tokens): bool
+    {
+        $current = $this->tokens[$name] ?? null;
+
+        if ($current === null || $current->isDisconnected() || ! hash_equals($current->refreshToken, $expectedRefreshToken)) {
+            return false;
+        }
+
+        $this->store($name, $tokens);
+
+        return true;
     }
 
     public function markDisconnected(string $name, string $error): void

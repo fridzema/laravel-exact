@@ -5,16 +5,18 @@ declare(strict_types=1);
 namespace Fridzema\Exact\Tokens;
 
 use Carbon\CarbonImmutable;
+use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Models\ExactConnectionRecord;
+use Illuminate\Database\Connection;
 
 /**
  * Keeps tokens in the exact_connections table, encrypted with APP_KEY.
  */
-final class EloquentTokenRepository implements TokenRepository
+final class EloquentTokenRepository implements ConditionalTokenRepository
 {
     public function get(string $name): ?StoredTokens
     {
-        $record = ExactConnectionRecord::query()->where('name', $name)->first();
+        $record = ExactConnectionRecord::onWriteConnection()->where('name', $name)->first();
 
         if ($record === null || $record->access_token === null || $record->refresh_token === null || $record->expires_at === null) {
             return null;
@@ -33,7 +35,41 @@ final class EloquentTokenRepository implements TokenRepository
 
     public function store(string $name, StoredTokens $tokens): void
     {
-        $record = ExactConnectionRecord::query()->firstOrNew(['name' => $name]);
+        $this->write(ExactConnectionRecord::onWriteConnection()->firstOrNew(['name' => $name]), $name, $tokens);
+    }
+
+    /**
+     * The record is read on the writer and locked for update in a transaction on the
+     * token connection, so no other writer can change it between the check and the write.
+     */
+    public function replace(string $name, string $expectedRefreshToken, StoredTokens $tokens): bool
+    {
+        return $this->databaseConnection()->transaction(function () use ($name, $expectedRefreshToken, $tokens): bool {
+            $query = ExactConnectionRecord::onWriteConnection()->where('name', $name);
+            $query->getQuery()->lockForUpdate();
+            $record = $query->first();
+
+            if ($record === null || $record->disconnected_at !== null || $record->refresh_token === null || ! hash_equals($record->refresh_token, $expectedRefreshToken)) {
+                return false;
+            }
+
+            $this->write($record, $name, $tokens);
+
+            return true;
+        });
+    }
+
+    /**
+     * The connection the tokens are written on. Its transaction level tells whether a
+     * write is durable when it returns or only once an outer transaction commits.
+     */
+    public function databaseConnection(): Connection
+    {
+        return (new ExactConnectionRecord)->getConnection();
+    }
+
+    private function write(ExactConnectionRecord $record, string $name, StoredTokens $tokens): void
+    {
         $now = CarbonImmutable::now();
         $isFirstConnection = $record->connected_at === null || $record->disconnected_at !== null;
 
@@ -44,13 +80,16 @@ final class EloquentTokenRepository implements TokenRepository
         $record->refreshed_at = $isFirstConnection ? null : $now;
         $record->disconnected_at = null;
         $record->last_error = null;
-        $record->save();
+
+        if ($record->save() === false) {
+            throw new ExactTransportException("Storing the tokens of Exact connection \"{$name}\" was cancelled.");
+        }
     }
 
     public function markDisconnected(string $name, string $error): void
     {
         ExactConnectionRecord::query()->where('name', $name)->update([
-            'disconnected_at' => CarbonImmutable::now(),
+            'disconnected_at' => CarbonImmutable::now('UTC'), // a query-builder update skips casts
             'last_error' => $error,
         ]);
     }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Fridzema\Exact\Commands;
 
+use Carbon\CarbonImmutable;
 use Fridzema\Exact\ExactManager;
 use Fridzema\Exact\Exceptions\ExactException;
 use Fridzema\Exact\Tokens\TokenRepository;
@@ -35,13 +36,13 @@ final class StatusCommand extends Command
         ];
 
         if ($stored !== null) {
-            $rows[] = ['Connected at', $stored->connectedAt?->toDateTimeString() ?? '-'];
-            $rows[] = ['Last refresh', $stored->refreshedAt?->toDateTimeString() ?? '-'];
-            $rows[] = ['Token expires', $stored->expiresAt->toDateTimeString()];
+            $rows[] = ['Connected at', self::local($stored->connectedAt)];
+            $rows[] = ['Last refresh', self::local($stored->refreshedAt)];
+            $rows[] = ['Token expires', self::local($stored->expiresAt)];
         }
 
         if ($stored?->isDisconnected() === true) {
-            $rows[] = ['Disconnected at', $stored->disconnectedAt?->toDateTimeString() ?? '-'];
+            $rows[] = ['Disconnected at', self::local($stored->disconnectedAt)];
             $rows[] = ['Last error', $stored->lastError ?? '-'];
         }
 
@@ -75,5 +76,16 @@ final class StatusCommand extends Command
         $this->table(['', ''], $rows);
 
         return self::SUCCESS;
+    }
+
+    /**
+     * Stored instants are UTC; an operator reads them in the application timezone, with
+     * the offset, so they cannot be mistaken for a shifted wall clock.
+     */
+    private static function local(?CarbonImmutable $instant): string
+    {
+        $timezone = config('app.timezone');
+
+        return $instant?->setTimezone(is_string($timezone) && $timezone !== '' ? $timezone : 'UTC')->toIso8601String() ?? '-';
     }
 }
