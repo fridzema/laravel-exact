@@ -1,8 +1,8 @@
 # Exact Online for Laravel
 
 [![Latest version](https://img.shields.io/packagist/v/fridzema/laravel-exact?include_prereleases&label=version)](https://packagist.org/packages/fridzema/laravel-exact)
-[![Tests](https://img.shields.io/github/actions/workflow/status/fridzema/laravel-exact/run-tests.yml?branch=main&label=tests)](https://github.com/fridzema/laravel-exact/actions/workflows/run-tests.yml)
-[![PHPStan](https://img.shields.io/github/actions/workflow/status/fridzema/laravel-exact/phpstan.yml?branch=main&label=phpstan)](https://github.com/fridzema/laravel-exact/actions/workflows/phpstan.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/fridzema/laravel-exact/ci.yml?branch=main&label=CI)](https://github.com/fridzema/laravel-exact/actions/workflows/ci.yml)
+[![PHPStan level 10](https://img.shields.io/badge/PHPStan-level%2010-brightgreen)](phpstan.neon.dist)
 [![PHP version](https://img.shields.io/packagist/dependency-v/fridzema/laravel-exact/php)](composer.json)
 [![License](https://img.shields.io/packagist/l/fridzema/laravel-exact)](LICENSE.md)
 

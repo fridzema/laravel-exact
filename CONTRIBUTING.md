@@ -19,13 +19,25 @@ composer install
 | `composer mutate` | Mutation tests via pest-plugin-mutate |
 | `composer analyse` | PHPStan level 10 + strict-rules |
 | `composer format` | Pint code style |
-
-All checks except `mutate` must pass before opening a PR. CI also runs:
-- Coverage gate (≥ 100%)
-- Mutation testing gate (≥ 75% MSI)
-- Security audit (`composer audit --no-dev`)
+| `php .github/scripts/check-docs.php` | Links and PHP examples in the Markdown files |
 
 The integration tests need Redis and Postgres: `composer test:integration`. `composer test` leaves them out.
+
+## What CI checks
+
+Every pull request and every push to `main` runs [the CI workflow](.github/workflows/ci.yml). It also runs every Monday, because the package ships no lock file: a new Laravel or picqer release can break an install without a commit here.
+
+| Job | What must pass |
+|---|---|
+| Style, static analysis and audit | `composer validate --strict`, Pint, PHPStan, `composer audit --no-dev` |
+| Documentation | Every relative link and heading anchor resolves; every PHP example parses on PHP 8.3 |
+| Workflow lint | actionlint and zizmor on `.github/` |
+| Tests | PHP 8.3 to 8.6 with Laravel 12 and 13, lowest and latest dependencies |
+| Coverage and mutation | Line coverage of at least 97.5% and a mutation score of at least 75%, without the integration suite |
+| Integration | The integration suite against Redis 7 and Postgres 17 |
+| Fresh install | Installing the package into new Laravel 12 and 13 apps |
+
+The **CI passed** job fails when any of these fail. It is the one check to require on `main`.
 
 ## Trying a real connection
 
@@ -56,4 +68,4 @@ Open an issue on GitHub with a minimal reproduction case and the Laravel/PHP ver
 Releases are cut by hand; CI never commits.
 
 1. Add a `## vX.Y.Z - YYYY-MM-DD` section to `CHANGELOG.md` on `main`.
-2. Run the **Release** workflow with that version. It checks that exact commit (validate, audit, style, PHPStan, tests), tags it, verifies the tag, and publishes the changelog section as the release notes.
+2. Run the **Release** workflow with that version. It runs the full CI workflow on that exact commit, tags it, verifies the tag, and publishes the changelog section as the release notes.
