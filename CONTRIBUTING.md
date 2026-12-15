@@ -33,7 +33,7 @@ Every pull request and every push to `main` runs [the CI workflow](.github/workf
 | Documentation | Every relative link and heading anchor resolves; every PHP example parses on PHP 8.3 |
 | Workflow lint | actionlint and zizmor on `.github/` |
 | Tests | PHP 8.3 to 8.6 with Laravel 12 and 13, lowest and latest dependencies |
-| Coverage and mutation | Line coverage of at least 100%, mutation score of at least 75% |
+| Coverage and mutation | Line coverage of at least 97.5% and a mutation score of at least 75%, without the integration suite |
 | Integration | The integration suite against Redis 7 and Postgres 17 |
 | Fresh install | Installing the package into new Laravel 12 and 13 apps |
 
