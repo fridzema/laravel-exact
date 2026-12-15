@@ -33,6 +33,7 @@ All notable changes to `laravel-exact` will be documented in this file.
 - `Fridzema\Exact\Tokens\ConditionalTokenRepository` with `replace($name, $expectedRefreshToken, $tokens)`, implemented by `EloquentTokenRepository` and `InMemoryTokenRepository`.
 - `EXACT_DB_CONNECTION` (`database_connection`): the database connection of the `exact_connections` table. The published migration honours it.
 - `composer test:integration`: Redis and Postgres tests, run in CI as a separate job.
+- CI tests PHP 8.6 with Laravel 13. Laravel 12 is tested on PHP 8.3 to 8.5: its own code raises PHP 8.6 deprecations.
 
 ### Fixed
 
