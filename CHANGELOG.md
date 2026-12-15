@@ -13,7 +13,7 @@ All notable changes to `laravel-exact` will be documented in this file.
 
 ### Added
 
-- `php artisan exact:doctor` checks the configuration, the lock store, the token storage and the stored tokens, and prints one `[ok]`, `[warn]` or `[fail]` line per check. It exits 1 when any line is a fail. With `--online` it also asks Exact for `current/Me` on every connected connection; without it nothing is sent. It never prints a token, an authorization code, a response body or the stored last error.
+- `php artisan exact:doctor` checks the configuration, the lock store, the token storage and the stored tokens, and prints one `[ok]`, `[warn]` or `[fail]` line per check. It exits 1 when any line is a fail. With `--online` it also asks Exact for `current/Me` on every connected connection; without it nothing is sent. For a custom `TokenRepository` it skips the table and timezone checks and reports `[ok]` when the repository implements `ConditionalTokenRepository`, else `[warn]`. It never prints a token, an authorization code, a response body or the stored last error.
 - Rate-limit counters are merged monotonically: an answer that arrives late can no longer overwrite newer counters. With `sequential_requests` off, a merge takes its own short lock; a merge that cannot get it is skipped.
 
 ## v0.1.0-alpha.4 - 2026-12-15
