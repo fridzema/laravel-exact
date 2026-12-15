@@ -23,9 +23,9 @@ it('holds the credential lock for the wait, the timeouts and the storage of one 
         ->and(PicqerClientFactory::requestLockSeconds())->toBe(35);
 });
 
-it('refuses a nonpositive timeout before anything is sent', function (int $timeout): void {
+it('refuses a nonpositive timeout or a negative request wait before anything is sent', function (string $key, int $value): void {
     app(TokenRepository::class)->store('default', new StoredTokens('a', 'r', CarbonImmutable::now()->addSeconds(600)));
-    config()->set('exact.timeout', $timeout);
+    config()->set($key, $value);
     Http::fake();
 
     $e = thrownBy(fn () => Exact::connection()->get('crm/Accounts'));
@@ -33,19 +33,11 @@ it('refuses a nonpositive timeout before anything is sent', function (int $timeo
     expect($e)->toBeInstanceOf(ExactConfigurationException::class)
         ->and($e->outcome())->toBe(RequestOutcome::NotSent);
     Http::assertNothingSent();
-})->with([0, -5]);
-
-it('refuses a negative request wait before anything is sent', function (): void {
-    app(TokenRepository::class)->store('default', new StoredTokens('a', 'r', CarbonImmutable::now()->addSeconds(600)));
-    config()->set('exact.request_wait', -1);
-    Http::fake();
-
-    $e = thrownBy(fn () => Exact::connection()->get('crm/Accounts'));
-
-    expect($e)->toBeInstanceOf(ExactConfigurationException::class)
-        ->and($e->outcome())->toBe(RequestOutcome::NotSent);
-    Http::assertNothingSent();
-});
+})->with([
+    'a zero timeout' => ['exact.timeout', 0],
+    'a negative timeout' => ['exact.timeout', -5],
+    'a negative request wait' => ['exact.request_wait', -1],
+]);
 
 it('accepts a zero request wait', function (): void {
     config()->set('exact.request_wait', 0);

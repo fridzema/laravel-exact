@@ -114,56 +114,21 @@ describe('the routes picqer builds', function (): void {
         return array_map(static fn (array $pair): Request => $pair[0], Http::recorded()->all());
     }
 
-    it('classifies model requests', function (): void {
-        $sent = endpointSent(fn (Connection $connection): mixed => (new SalesInvoice($connection))->get());
+    it('classifies a request by its kind and division', function (Closure $run, EndpointKind $kind, ?int $division): void {
+        $sent = endpointSent($run);
 
         $endpoint = Endpoint::parse(new Uri($sent[0]->url()));
 
-        expect($endpoint->kind)->toBe(EndpointKind::Rest)
-            ->and($endpoint->division)->toBe(7);
-    });
-
-    it('classifies current/Me', function (): void {
-        $sent = endpointSent(fn (Connection $connection): mixed => (new Me($connection))->get());
-
-        expect(Endpoint::parse(new Uri($sent[0]->url()))->kind)->toBe(EndpointKind::User);
-    });
-
-    it('classifies system/Users', function (): void {
-        $sent = endpointSent(fn (Connection $connection): mixed => (new SystemUser($connection))->get());
-
-        $endpoint = Endpoint::parse(new Uri($sent[0]->url()));
-
-        expect($endpoint->kind)->toBe(EndpointKind::User)
-            ->and($endpoint->division)->toBeNull();
-    });
-
-    it('classifies beta endpoints', function (): void {
-        $sent = endpointSent(fn (Connection $connection): mixed => $connection->get('beta/{division}/crm/Accounts'));
-
-        $endpoint = Endpoint::parse(new Uri($sent[0]->url()));
-
-        expect($endpoint->kind)->toBe(EndpointKind::Beta)
-            ->and($endpoint->division)->toBe(7);
-    });
-
-    it('classifies XML downloads', function (): void {
-        $sent = endpointSent(fn (Connection $connection): mixed => $connection->download('Items'));
-
-        $endpoint = Endpoint::parse(new Uri($sent[0]->url()));
-
-        expect($endpoint->kind)->toBe(EndpointKind::Legacy)
-            ->and($endpoint->division)->toBe(7);
-    });
-
-    it('classifies XML uploads', function (): void {
-        $sent = endpointSent(fn (Connection $connection): mixed => $connection->upload('Items', '<eExact/>'));
-
-        $endpoint = Endpoint::parse(new Uri($sent[0]->url()));
-
-        expect($endpoint->kind)->toBe(EndpointKind::Legacy)
-            ->and($endpoint->division)->toBe(7);
-    });
+        expect($endpoint->kind)->toBe($kind)
+            ->and($endpoint->division)->toBe($division);
+    })->with([
+        'model requests' => [fn (Connection $connection): mixed => (new SalesInvoice($connection))->get(), EndpointKind::Rest, 7],
+        'current/Me' => [fn (Connection $connection): mixed => (new Me($connection))->get(), EndpointKind::User, null],
+        'system/Users' => [fn (Connection $connection): mixed => (new SystemUser($connection))->get(), EndpointKind::User, null],
+        'beta endpoints' => [fn (Connection $connection): mixed => $connection->get('beta/{division}/crm/Accounts'), EndpointKind::Beta, 7],
+        'XML downloads' => [fn (Connection $connection): mixed => $connection->download('Items'), EndpointKind::Legacy, 7],
+        'XML uploads' => [fn (Connection $connection): mixed => $connection->upload('Items', '<eExact/>'), EndpointKind::Legacy, 7],
+    ]);
 
     it('classifies the token request', function (): void {
         $sent = endpointSent(function (Connection $connection): void {
