@@ -4,7 +4,11 @@ Upgrade one release at a time. From an older alpha, work through the sections in
 
 ## From alpha.3 to alpha.4
 
-alpha.4 changes how tokens are stored, locked and timestamped. Its "Changed (may break code written against alpha.3)" list in [CHANGELOG.md](CHANGELOG.md) covers the code changes. These are its upgrade steps, as the CHANGELOG states them:
+alpha.4 changes how tokens are stored, locked and timestamped. Its "Changed (may break code written against alpha.3)" list in [CHANGELOG.md](CHANGELOG.md) covers the code changes.
+
+alpha.4 requires Laravel 12.77+ or 13.46+. On an older Laravel, `composer update fridzema/laravel-exact` cannot move `laravel/framework` and can leave the package at the old version. Upgrade Laravel first, or update with `-W` (`composer update fridzema/laravel-exact -W`). Then confirm the installed versions with `composer show fridzema/laravel-exact` and `php artisan --version`.
+
+These are its upgrade steps, as the CHANGELOG states them:
 
 1. Pause queue workers and scheduled calls to Exact (`exact:refresh` included) for the duration of the upgrade.
 2. Back up the `exact_connections` table, securely: it holds encrypted tokens and is only readable with your `APP_KEY`.
@@ -18,7 +22,7 @@ alpha.4 changes how tokens are stored, locked and timestamped. Its "Changed (may
 
 alpha.5 has no new migration and no new config keys.
 
-1. Update the package: `composer update fridzema/laravel-exact`.
+1. Update the package: `composer update fridzema/laravel-exact -W`. Then confirm the installed version with `composer show fridzema/laravel-exact`.
 2. Check your `ExactTokenRefreshed` listeners. The event now fires after the credential lock is released, still before the waiting request is sent. A listener that throws is reported, not thrown, so it can no longer fail the refresh or the request. A check that relied on failing them must move elsewhere.
 3. Handle `'unknown'` wherever you read `ExactRateLimitedException::$limit` or `ExactRateLimited::$limit`. A 429 without rate-limit headers used to be reported as `'minutely'`. A `Retry-After` header on a 429, in seconds or as an HTTP-date, is now honoured, also on the token endpoint: `retryAt` is the later of the window's reset and `Retry-After`. For `'unknown'` there is no window: `retryAt` is `Retry-After`, or 60 seconds from now without it.
 4. If you call `RateLimitStore::record()` or `get()` yourself, pass the Exact app (`ConnectionConfig::sequenceKey()`, the base URL plus client ID) and the division. Connections of the same app now share quota. Counters kept by alpha.4 are ignored and expire within a day.
@@ -29,7 +33,7 @@ alpha.5 has no new migration and no new config keys.
 
 beta.1 only adds. Nothing in it breaks code written against alpha.5.
 
-1. Update the package: `composer update fridzema/laravel-exact`. A `^0.1@alpha` constraint already allows beta.1.
+1. Update the package: `composer update fridzema/laravel-exact -W`. A `^0.1@alpha` constraint already allows beta.1. Then confirm the installed version with `composer show fridzema/laravel-exact`.
 2. Optional: build `$filter` values with `OData::string()` and `OData::guid()` instead of quoting them by hand. `guid()` throws `InvalidArgumentException` for anything but a canonical GUID.
 3. Read [Compatibility](README.md#compatibility). During the beta, a breaking change comes only with a "Changed (may break …)" line in the CHANGELOG.
 4. Compare your writes with [guides/writes-and-outcomes.md](guides/writes-and-outcomes.md) and your setup with [guides/deployment.md](guides/deployment.md). Then run `php artisan exact:doctor`.

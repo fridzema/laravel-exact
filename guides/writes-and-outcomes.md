@@ -8,8 +8,8 @@ The README explains the three outcomes under [Was the request sent?](../README.m
 
 1. Record the attempt and a correlation value before you send, and commit them.
 2. Send once, then act on `outcome()`.
-3. After `Unknown`, reconcile. Never send the write again automatically.
-4. Do not repeat a request that Exact refused. Exact limits repeated errors.
+3. After `Unknown`, never send the write again without a reconciliation. This sample never sends it again automatically.
+4. Do not repeat a request that Exact refused, except a 429 after its `retryAt`. Exact limits repeated errors.
 
 ## Record the attempt first
 
@@ -107,6 +107,9 @@ final class SendInvoiceToExact implements ShouldQueue
             return; // created, refused, being reconciled, or claimed by another run
         }
 
+        // The claim bypassed the model: reload it, or a later update back to 'pending' is skipped as unchanged.
+        $attempt->refresh();
+
         try {
             $invoice = Exact::connection()
                 ->division($this->division)
@@ -179,6 +182,7 @@ final class ReconcileInvoiceAttempt implements ShouldQueue
 {
     use Queueable;
 
+    // The cap for automatic resends, once you have confirmed the filter. See below.
     private const MAX_SENDS = 3;
 
     public function __construct(public int $attemptId, public int $division) {}
@@ -208,13 +212,9 @@ final class ReconcileInvoiceAttempt implements ShouldQueue
             // Stored more than once. Delete nothing automatically: a person decides.
             $ids = implode(', ', array_column($candidates, 'InvoiceID'));
             $attempt->update(['status' => 'review', 'error' => "Exact holds these invoices for this reference: {$ids}"]);
-        } elseif ($attempt->sends >= self::MAX_SENDS) {
-            // Not stored, but sending keeps ending in Unknown: stop the loop.
-            $attempt->update(['status' => 'review']);
         } else {
-            // Not stored: sending it again is safe, with the same reference.
-            $attempt->update(['status' => 'pending']);
-            SendInvoiceToExact::dispatch($attempt->id, $this->division);
+            // Not found. A person checks Exact and decides: a duplicate invoice is worse than a manual check.
+            $attempt->update(['status' => 'review', 'error' => 'No invoice carries this reference; check Exact before sending it again.']);
         }
     }
 }
@@ -224,7 +224,7 @@ The three cases:
 
 - **One candidate.** The write succeeded and only its answer was lost. Record the `InvoiceID` and stop.
 - **More than one.** The invoice exists twice: an earlier attempt was sent again by hand, or the reference was not unique. Do not delete one automatically. Hand the `InvoiceID`s to a person.
-- **None.** No invoice carries the reference. Provided the filter works on that field and the delay was long enough, the write was not stored. Only then is a new send safe, under the same reference, so a later reconciliation still finds every copy. Bound it: a write that keeps ending in `Unknown` needs a person, not a loop.
+- **None.** No invoice carries the reference. The write was not stored only if the endpoint filters on that field and the delay was long enough. The sample hands the attempt to a person, who checks Exact. To send it once more, the person sets it back to `pending` and dispatches `SendInvoiceToExact`, under the same reference, so a later reconciliation still finds every copy. Once you have confirmed that your endpoint filters on your correlation field, you may resend automatically in this case: set the attempt back to `pending` and dispatch `SendInvoiceToExact` while `sends` is below `MAX_SENDS`, and send it to `review` after that. A duplicate invoice is worse than a manual check.
 
 A failure that carries `exactMessage`, such as a validation message on a 500, is still `Unknown` and still reconciled. Keep the message on the attempt for the person who looks at it.
 
@@ -232,7 +232,7 @@ A failure that carries `exactMessage`, such as a validation message on a 500, is
 
 Exact limits repeated errors, to about 10 per hour. See Exact's [API limits](https://support.exactonline.com/community/s/article/All-All-DNO-Simulation-gen-apilimits?language=en_GB) for the current rules. Assume that every 4xx answer counts toward it.
 
-- Never let the queue retry a `Refused` write. It fails the same way, and every try can count as an error. Fail the job, as `refused()` does above, and fix the data first.
+- Never let the queue retry a `Refused` write, except a 429 after its `retryAt`. Anything else fails the same way, and every try can count as an error. Fail the job, as `refused()` does above, and fix the data first.
 - Reconcile with a `$filter` on a collection: `get()` returns a list of rows, empty when nothing matches. Do not fetch records by their key to see whether they exist. If a missing key answers with a 4xx, every such probe counts.
 - Reconcile once per `Unknown`, after a delay. Do not poll in a loop.
 - After a 401 (`ExactNotConnectedException`), stop sending until the connection works again.
