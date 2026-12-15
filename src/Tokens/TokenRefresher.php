@@ -170,7 +170,7 @@ final class TokenRefresher
             $this->replacing = null;
             $this->clear($picqer);
 
-            throw new ExactTransportException("Exact connection \"{$this->connection}\" has no token pair to store after its refresh; the request was not sent.", 0, null, '', RequestOutcome::NotSent);
+            throw new ExactTransportException("Exact connection \"{$this->connection}\" has no token pair to store after its refresh; the request was not sent.", outcome: RequestOutcome::NotSent);
         }
 
         $tokens = new StoredTokens(
@@ -201,10 +201,8 @@ final class TokenRefresher
                 $kept
                     ? "Exact issued a new token pair for connection \"{$this->connection}\", but storing it failed; the request was not sent. The pair is kept and will be stored on the next call."
                     : "Exact issued a new token pair for connection \"{$this->connection}\", but neither storing nor keeping it succeeded; the request was not sent. Reconnection (exact:connect) may be required.",
-                0,
-                $failure,
-                '',
-                RequestOutcome::NotSent,
+                previous: $failure,
+                outcome: RequestOutcome::NotSent,
             );
         }
 

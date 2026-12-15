@@ -54,7 +54,7 @@ final class OAuthState
             // error is reported, not echoed, and the state stays out of the message.
             report($exception);
 
-            throw new ExactTransportException('The connection could not be verified because the lock backend failed.', 0, null, '', RequestOutcome::NotSent);
+            throw new ExactTransportException('The connection could not be verified because the lock backend failed.', outcome: RequestOutcome::NotSent);
         }
 
         // Another callback with this state is being handled right now: only one may win.

@@ -34,13 +34,13 @@ final class CredentialLock
             $lock = ExactCache::lockProvider()->lock("exact:refresh:{$connection}", self::seconds());
             $lock->block(self::WAIT_SECONDS);
         } catch (LockTimeoutException $exception) {
-            throw new ExactTransportException("Timed out waiting for another change to the tokens of Exact connection \"{$connection}\".", 0, $exception, '', RequestOutcome::NotSent);
+            throw new ExactTransportException("Timed out waiting for another change to the tokens of Exact connection \"{$connection}\".", previous: $exception, outcome: RequestOutcome::NotSent);
         } catch (ExactConfigurationException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
             report($exception);
 
-            throw new ExactTransportException('The tokens could not be coordinated because the lock backend failed.', 0, null, '', RequestOutcome::NotSent);
+            throw new ExactTransportException('The tokens could not be coordinated because the lock backend failed.', outcome: RequestOutcome::NotSent);
         }
 
         return $lock;

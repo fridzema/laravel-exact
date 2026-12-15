@@ -119,10 +119,7 @@ final class ErrorTranslator
                 self::failingRequest($exception) === null
                     ? "Exact's answer to the token request of connection \"{$connection}\" could not be read; the request was not sent."
                     : "Exact could not be reached to refresh the tokens of connection \"{$connection}\"; the request was not sent.",
-                0,
-                null,
-                '',
-                RequestOutcome::NotSent,
+                outcome: RequestOutcome::NotSent,
             );
         }
 
@@ -142,9 +139,7 @@ final class ErrorTranslator
         return new ExactTransportException(
             "Exact answered HTTP {$status}".($error === null ? '' : " ({$error})")." to the token request of connection \"{$connection}\"; the request was not sent.",
             $status,
-            null,
-            '',
-            RequestOutcome::NotSent,
+            outcome: RequestOutcome::NotSent,
         );
     }
 

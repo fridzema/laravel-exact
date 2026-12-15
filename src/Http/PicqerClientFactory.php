@@ -150,7 +150,7 @@ final class PicqerClientFactory
 
         if ($status >= 200 && $status < 300) {
             if ($isToken && ! self::isTokenPair($response)) {
-                throw new ExactTransportException('Exact answered a token request without a usable token pair.', $status, null, '', RequestOutcome::NotSent);
+                throw new ExactTransportException('Exact answered a token request without a usable token pair.', $status, outcome: RequestOutcome::NotSent);
             }
 
             return;
@@ -162,14 +162,14 @@ final class PicqerClientFactory
         }
 
         if ($isToken) {
-            throw new ExactTransportException("Exact answered HTTP {$status} to a token request.", $status, null, '', RequestOutcome::NotSent);
+            throw new ExactTransportException("Exact answered HTTP {$status} to a token request.", $status, outcome: RequestOutcome::NotSent);
         }
 
         if (in_array(strtoupper($request->getMethod()), ['GET', 'HEAD'], true)) {
             throw new ExactRejectedException("Exact answered HTTP {$status} instead of a result.", $status, '');
         }
 
-        throw new ExactTransportException("Exact answered HTTP {$status} to a write; whether it took effect is unknown.", $status, null, '', RequestOutcome::Unknown);
+        throw new ExactTransportException("Exact answered HTTP {$status} to a write; whether it took effect is unknown.", $status, outcome: RequestOutcome::Unknown);
     }
 
     private static function isTokenPair(ResponseInterface $response): bool
@@ -203,11 +203,11 @@ final class PicqerClientFactory
         } catch (ExactConfigurationException $exception) {
             throw $exception;
         } catch (LockTimeoutException $exception) {
-            throw new ExactTransportException('Timed out waiting for other Exact requests to finish; this request was not sent.', 0, $exception, '', RequestOutcome::NotSent);
+            throw new ExactTransportException('Timed out waiting for other Exact requests to finish; this request was not sent.', previous: $exception, outcome: RequestOutcome::NotSent);
         } catch (Throwable $exception) {
             report($exception);
 
-            throw new ExactTransportException('Exact requests could not be coordinated; this request was not sent.', 0, $exception, '', RequestOutcome::NotSent);
+            throw new ExactTransportException('Exact requests could not be coordinated; this request was not sent.', previous: $exception, outcome: RequestOutcome::NotSent);
         }
 
         return $lock;

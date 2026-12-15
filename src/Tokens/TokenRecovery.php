@@ -108,13 +108,13 @@ final class TokenRecovery
             // The stored refresh token is spent while a pair is kept for it: the call stops
             // here rather than refresh with it. The pairs stored so far stay stored.
             if ($hops === self::MAX_HOPS) {
-                throw new ExactTransportException("More token pairs are kept for Exact connection \"{$name}\" than one call stores; the request was not sent. The next call stores the rest.", 0, null, '', RequestOutcome::NotSent);
+                throw new ExactTransportException("More token pairs are kept for Exact connection \"{$name}\" than one call stores; the request was not sent. The next call stores the rest.", outcome: RequestOutcome::NotSent);
             }
 
             try {
                 $stored = TokenWriter::replace($this->tokens, $name, $expected, $entry['pair']);
             } catch (Throwable $failure) {
-                throw new ExactTransportException("A token pair kept for Exact connection \"{$name}\" could not be stored; the request was not sent. It stays kept and will be stored on the next call.", 0, $failure, '', RequestOutcome::NotSent);
+                throw new ExactTransportException("A token pair kept for Exact connection \"{$name}\" could not be stored; the request was not sent. It stays kept and will be stored on the next call.", previous: $failure, outcome: RequestOutcome::NotSent);
             }
 
             $this->forget($name, $expected);
@@ -193,14 +193,14 @@ final class TokenRecovery
         try {
             $current = $tokens->get($name);
         } catch (Throwable $exception) {
-            return new ExactTransportException("The tokens of Exact connection \"{$name}\" changed while they were being refreshed; the request was not sent.", 0, $exception, '', RequestOutcome::NotSent);
+            return new ExactTransportException("The tokens of Exact connection \"{$name}\" changed while they were being refreshed; the request was not sent.", previous: $exception, outcome: RequestOutcome::NotSent);
         }
 
         if ($current === null || $current->isDisconnected()) {
             return new ExactNotConnectedException("Exact connection \"{$name}\" was disconnected while its tokens were being refreshed; the request was not sent. Run exact:connect.");
         }
 
-        return new ExactTransportException("Exact connection \"{$name}\" was connected again while its tokens were being refreshed; the request was not sent.", 0, null, '', RequestOutcome::NotSent);
+        return new ExactTransportException("Exact connection \"{$name}\" was connected again while its tokens were being refreshed; the request was not sent.", outcome: RequestOutcome::NotSent);
     }
 
     /**
@@ -219,7 +219,7 @@ final class TokenRecovery
         $legacy = self::decode($encrypted, 'replaces');
 
         if ($legacy !== null && hash_equals($legacy['expected'], $expected) && ! $this->remember($name, $expected, $legacy['pair'])) {
-            throw new ExactTransportException("A token pair kept for Exact connection \"{$name}\" by an earlier version could not be moved; the request was not sent.", 0, null, '', RequestOutcome::NotSent);
+            throw new ExactTransportException("A token pair kept for Exact connection \"{$name}\" by an earlier version could not be moved; the request was not sent.", outcome: RequestOutcome::NotSent);
         }
 
         rescue(static fn (): bool => ExactCache::store()->forget($key), false, false);
@@ -235,7 +235,7 @@ final class TokenRecovery
             return ExactCache::store()->get($key);
         } catch (Throwable) {
             // The failure can quote the key, so it is not passed on.
-            throw new ExactTransportException("The token pairs kept for Exact connection \"{$name}\" could not be read; the request was not sent.", 0, null, '', RequestOutcome::NotSent);
+            throw new ExactTransportException("The token pairs kept for Exact connection \"{$name}\" could not be read; the request was not sent.", outcome: RequestOutcome::NotSent);
         }
     }
 
