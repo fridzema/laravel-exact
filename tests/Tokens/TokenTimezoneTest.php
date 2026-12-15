@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Fridzema\Exact\Facades\Exact;
+use Fridzema\Exact\Models\Casts\UtcDateTime;
 use Fridzema\Exact\Models\ExactConnectionRecord;
 use Fridzema\Exact\Tokens\EloquentTokenRepository;
 use Fridzema\Exact\Tokens\StoredTokens;
@@ -154,4 +155,9 @@ it('leaves a mutable date it stores untouched', function (): void {
     expect($mutable->getTimezone()->getName())->toBe('Europe/Amsterdam')
         ->and($mutable->format('Y-m-d H:i:s'))->toBe('2026-12-14 13:00:00')
         ->and($record->getAttributes()['expires_at'])->toBe('2026-12-14 12:00:00');
+});
+
+it('rejects a raw date that is not a string', function (): void {
+    expect(fn () => (new UtcDateTime)->get(new ExactConnectionRecord, 'refreshed_at', 1_700_000_000, []))
+        ->toThrow(UnexpectedValueException::class);
 });

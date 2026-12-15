@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Fridzema\Exact\Events\ExactRateLimited;
+use Fridzema\Exact\ExactConnection;
 use Fridzema\Exact\Exceptions\ExactRateLimitedException;
+use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Facades\Exact;
 use Fridzema\Exact\Jobs\Middleware\RespectExactRateLimits;
 use Fridzema\Exact\RateLimits\RateLimitStore;
@@ -162,14 +164,7 @@ it('attributes a rate-limited request to the division it was sent to', function 
         }
     }
 
-    $divisions = [];
-    Event::assertDispatched(ExactRateLimited::class, function (ExactRateLimited $event) use (&$divisions): bool {
-        $divisions[] = $event->division;
-
-        return true;
-    });
-
-    expect($divisions)->toBe([null, 2]);
+    expect(Event::dispatched(ExactRateLimited::class)->map(fn (array $arguments): ?int => $arguments[0]->division)->all())->toBe([null, 2]);
 });
 
 it('fires ExactRateLimited once for a rate-limited get() inside call()', function (): void {
@@ -182,6 +177,45 @@ it('fires ExactRateLimited once for a rate-limited get() inside call()', functio
 
     Event::assertDispatchedTimes(ExactRateLimited::class, 1);
 });
+
+it('fires ExactRateLimited once when the consumer wraps the rate-limit exception', function (): void {
+    Event::fake([ExactRateLimited::class]);
+    Http::fake(['*' => Http::response('', 429)]);
+    $connection = Exact::connection();
+
+    expect(fn () => $connection->call(function () use ($connection): array {
+        try {
+            return $connection->get('crm/Accounts');
+        } catch (ExactRateLimitedException $inner) {
+            throw new RuntimeException('wrapped', 0, $inner);
+        }
+    }))->toThrow(ExactRateLimitedException::class);
+
+    Event::assertDispatchedTimes(ExactRateLimited::class, 1);
+});
+
+it('fires ExactRateLimited once when the token endpoint answers 429', function (Closure $request): void {
+    Event::fake([ExactRateLimited::class]);
+    app(TokenRepository::class)->store('default', new StoredTokens('access', 'refresh', CarbonImmutable::now()->subMinute()));
+    Http::fake(['https://start.exactonline.nl/api/oauth2/token' => Http::response('', 429)]);
+    $connection = Exact::connection();
+
+    $exception = null;
+
+    try {
+        $request($connection);
+    } catch (ExactRateLimitedException $caught) {
+        $exception = $caught;
+    }
+
+    expect($exception)->toBeInstanceOf(ExactRateLimitedException::class)
+        ->and($exception?->outcome())->toBe(RequestOutcome::NotSent);
+    Event::assertDispatchedTimes(ExactRateLimited::class, 1);
+    expect(Event::dispatched(ExactRateLimited::class)->map(fn (array $arguments): ?int => $arguments[0]->division)->all())->toBe([null]);
+})->with([
+    'plain' => [fn (ExactConnection $connection): array => $connection->get('crm/Accounts')],
+    'nested in call()' => [fn (ExactConnection $connection): mixed => $connection->call(fn (): array => $connection->get('crm/Accounts'))],
+]);
 
 it('records no counters for a request without a division', function (): void {
     $now = CarbonImmutable::now()->startOfSecond();
