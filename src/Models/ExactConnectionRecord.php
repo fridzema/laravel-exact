@@ -27,14 +27,14 @@ final class ExactConnectionRecord extends Model
 
     protected $guarded = ['id'];
 
+    protected $hidden = ['access_token', 'refresh_token'];
+
     public function getConnectionName(): ?string
     {
         $connection = config('exact.database_connection');
 
         return is_string($connection) && $connection !== '' ? $connection : null;
     }
-
-    protected $hidden = ['access_token', 'refresh_token'];
 
     /**
      * @return array<string, class-string|string>

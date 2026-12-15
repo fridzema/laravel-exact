@@ -8,7 +8,6 @@ use Carbon\CarbonImmutable;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Models\ExactConnectionRecord;
 use Illuminate\Database\Connection;
-use Illuminate\Support\Facades\DB;
 
 /**
  * Keeps tokens in the exact_connections table, encrypted with APP_KEY.
@@ -66,7 +65,7 @@ final class EloquentTokenRepository implements ConditionalTokenRepository
      */
     public function databaseConnection(): Connection
     {
-        return DB::connection((new ExactConnectionRecord)->getConnectionName());
+        return (new ExactConnectionRecord)->getConnection();
     }
 
     private function write(ExactConnectionRecord $record, string $name, StoredTokens $tokens): void
@@ -83,7 +82,7 @@ final class EloquentTokenRepository implements ConditionalTokenRepository
         $record->last_error = null;
 
         if ($record->save() === false) {
-            throw new ExactTransportException(sprintf('Storing the tokens of Exact connection "%s" was cancelled.', $name));
+            throw new ExactTransportException("Storing the tokens of Exact connection \"{$name}\" was cancelled.");
         }
     }
 

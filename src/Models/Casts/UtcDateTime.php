@@ -9,10 +9,13 @@ use Carbon\CarbonInterface;
 use Illuminate\Contracts\Database\Eloquent\CastsAttributes;
 use Illuminate\Database\Eloquent\Model;
 use InvalidArgumentException;
+use UnexpectedValueException;
 
 /**
  * Stores an instant as a UTC wall clock in the date format of the model's connection,
  * whatever the application timezone is.
+ *
+ * @internal
  *
  * @implements CastsAttributes<CarbonImmutable, CarbonInterface>
  */
@@ -31,7 +34,9 @@ final class UtcDateTime implements CastsAttributes
             return null;
         }
 
-        assert(is_string($value));
+        if (! is_string($value)) {
+            throw new UnexpectedValueException("The {$key} attribute is not stored as a date string.");
+        }
 
         try {
             $date = CarbonImmutable::createFromFormat($model->getDateFormat(), $value, 'UTC');
