@@ -98,7 +98,7 @@ function conditionalPersistAssertNextOperation(callable $send, string $race): vo
         Http::assertSent(fn (Request $request): bool => str_contains($request->url(), '/api/v1/1/')
             && $request->hasHeader('Authorization', 'Bearer reconnected-access'));
         // The reconnected pair is fresh: no second token request.
-        expect(collect(Http::recorded())->filter(fn (array $pair): bool => str_contains($pair[0]->url(), 'oauth2/token')))->toHaveCount(1);
+        expect(tokenRequestCount())->toBe(1);
     } else {
         expect((new ErrorTranslator)->translate($next, 'default'))->toBeInstanceOf(ExactNotConnectedException::class);
         expect(Http::recorded())->toHaveCount(1);

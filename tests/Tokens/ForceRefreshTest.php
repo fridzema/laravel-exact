@@ -25,11 +25,6 @@ function forceFake(): void
     ]);
 }
 
-function forceTokenRequests(): int
-{
-    return collect(Http::recorded())->filter(fn (array $pair): bool => str_contains($pair[0]->url(), 'oauth2/token'))->count();
-}
-
 // The clock is not moved back: picqer decides "expired" with PHP's native time(), so a
 // stored pair must also be unexpired on the real clock. Tests only travel forward.
 beforeEach(function (): void {
@@ -56,7 +51,7 @@ it('forces a refresh only strictly after 570 seconds', function (int $age, bool 
     $this->travel($age)->seconds();
 
     expect(Exact::connection()->refresh(force: true))->toBe($refreshes)
-        ->and(forceTokenRequests())->toBe($refreshes ? 1 : 0);
+        ->and(tokenRequestCount())->toBe($refreshes ? 1 : 0);
 })->with([
     'at 569 seconds' => [569, false],
     'at 570 seconds' => [570, false],
@@ -96,7 +91,7 @@ it('refreshes an expired pair although it was saved just now', function (): void
 
     expect(Exact::connection()->refresh(force: true))->toBeTrue();
 
-    expect(forceTokenRequests())->toBe(1);
+    expect(tokenRequestCount())->toBe(1);
 });
 
 it('keeps the original expiry of a recovered pair when deciding', function (): void {
@@ -123,6 +118,6 @@ it('does not leave a suppressed force pending for the next request', function ()
 
     Exact::connection()->get('crm/Accounts');
 
-    expect(forceTokenRequests())->toBe(0);
+    expect(tokenRequestCount())->toBe(0);
     Http::assertSent(fn (Request $request): bool => str_contains($request->url(), 'crm/Accounts') && ($request->header('Authorization')[0] ?? null) === 'Bearer access');
 });

@@ -2,7 +2,9 @@
 
 use Fridzema\Exact\Tests\Integration\IntegrationTestCase;
 use Fridzema\Exact\Tests\TestCase;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 
 // tests/Integration runs against Postgres, Redis and real processes on a base of its own,
 // as the integration group; everything else uses the SQLite and array-cache TestCase.
@@ -46,4 +48,12 @@ function rolledBack(callable $callback, ?string $connection = null): void
             throw $exception;
         }
     }
+}
+
+/**
+ * How many requests to the OAuth token endpoint Http::fake() has recorded.
+ */
+function tokenRequestCount(): int
+{
+    return Http::recorded(fn (Request $request): bool => str_contains($request->url(), 'oauth2/token'))->count();
 }

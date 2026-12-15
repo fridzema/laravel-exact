@@ -54,20 +54,13 @@ function recoveryFakeExact(): void
     ]);
 }
 
-function recoveryTokenRequests(): int
-{
-    return collect(Http::recorded())->filter(fn (array $pair): bool => str_contains($pair[0]->url(), 'oauth2/token'))->count();
-}
-
 /**
  * @return list<string|null> the Authorization header of every Accounts request, in order
  */
 function recoveryAccountsBearers(): array
 {
-    return collect(Http::recorded())
-        ->map(fn (array $pair): Request => $pair[0])
-        ->filter(fn (Request $request): bool => str_contains($request->url(), 'crm/Accounts'))
-        ->map(fn (Request $request): ?string => $request->header('Authorization')[0] ?? null)
+    return Http::recorded(fn (Request $request): bool => str_contains($request->url(), 'crm/Accounts'))
+        ->map(fn (array $pair): ?string => $pair[0]->header('Authorization')[0] ?? null)
         ->values()
         ->all();
 }
@@ -185,7 +178,7 @@ it('heals a refresh that the caller rolled back', function (): void {
     Exact::connection()->get('crm/Accounts');
 
     expect(recoveryAccountsBearers())->toBe(['Bearer new-access', 'Bearer new-access'])
-        ->and(recoveryTokenRequests())->toBe(1)
+        ->and(tokenRequestCount())->toBe(1)
         ->and(recoveryStoredRefresh())->toBe('new-refresh')
         ->and(ExactCache::store()->get(recoveryKey('old-refresh')))->toBeNull();
 });
@@ -203,7 +196,7 @@ it('keeps the pair when the recovery is rolled back too', function (): void {
     Exact::connection()->get('crm/Accounts');
 
     expect(recoveryAccountsBearers())->toBe(['Bearer new-access', 'Bearer new-access', 'Bearer new-access'])
-        ->and(recoveryTokenRequests())->toBe(1)
+        ->and(tokenRequestCount())->toBe(1)
         ->and(recoveryStoredRefresh())->toBe('new-refresh')
         ->and(ExactCache::store()->get(recoveryKey('old-refresh')))->toBeNull();
 });
@@ -224,12 +217,12 @@ it('recovers a chain of pairs when a recovered pair was refreshed again and roll
     rolledBack(fn () => Exact::connection()->get('crm/Accounts'));
 
     expect(recoveryStoredRefresh())->toBe('old-refresh')
-        ->and(recoveryTokenRequests())->toBe(2);
+        ->and(tokenRequestCount())->toBe(2);
 
     Exact::connection()->get('crm/Accounts');
 
     expect(recoveryAccountsBearers())->toBe(['Bearer new-access', 'Bearer newer-access', 'Bearer newer-access'])
-        ->and(recoveryTokenRequests())->toBe(2)
+        ->and(tokenRequestCount())->toBe(2)
         ->and(recoveryStoredRefresh())->toBe('newer-refresh')
         ->and(app(TokenRepository::class)->get('default')?->isDisconnected())->toBeFalse()
         ->and(ExactCache::store()->get(recoveryKey('old-refresh')))->toBeNull()
@@ -255,7 +248,7 @@ it('stops before a spent token when more pairs are kept than one call stores', f
     Exact::connection()->get('crm/Accounts');
 
     expect(recoveryAccountsBearers())->toBe(['Bearer p11-access'])
-        ->and(recoveryTokenRequests())->toBe(0)
+        ->and(tokenRequestCount())->toBe(0)
         ->and(recoveryStoredRefresh())->toBe('p11-refresh');
 });
 
@@ -289,7 +282,7 @@ it('does not take the commit of another connection for the commit of the token c
     DB::connection('recovery_exact')->rollBack();
     Exact::connection()->get('crm/Accounts');
 
-    expect(recoveryTokenRequests())->toBe(1)
+    expect(tokenRequestCount())->toBe(1)
         ->and(recoveryAccountsBearers())->toBe(['Bearer new-access', 'Bearer new-access'])
         ->and(recoveryStoredRefresh())->toBe('new-refresh');
 });
@@ -318,7 +311,7 @@ it('reports a kept pair when storing it fails, and stores it on the next call', 
     Exact::connection()->get('crm/Accounts');
 
     expect(recoveryAccountsBearers())->toBe(['Bearer new-access'])
-        ->and(recoveryTokenRequests())->toBe(1)
+        ->and(tokenRequestCount())->toBe(1)
         ->and(recoveryStoredRefresh())->toBe('new-refresh');
 });
 
@@ -395,7 +388,7 @@ it('keeps a newer entry when a delayed refresh writes and cleans up its own gene
     Exact::connection()->get('crm/Accounts');
 
     expect(recoveryAccountsBearers())->toBe(['Bearer newest-access'])
-        ->and(recoveryTokenRequests())->toBe(0)
+        ->and(tokenRequestCount())->toBe(0)
         ->and(recoveryStoredRefresh())->toBe('newest-refresh');
 });
 
@@ -424,7 +417,7 @@ it('keeps the reconnect and sends nothing when the pair is replaced during recov
     Exact::connection()->get('crm/Accounts');
 
     expect(recoveryAccountsBearers())->toBe(['Bearer new-access', 'Bearer reconnected-access'])
-        ->and(recoveryTokenRequests())->toBe(1);
+        ->and(tokenRequestCount())->toBe(1);
 });
 
 it('goes on from a kept pair that a retried write finds already stored', function (): void {
@@ -439,7 +432,7 @@ it('goes on from a kept pair that a retried write finds already stored', functio
 
     expect($repository->replaces)->toBe(2)
         ->and(recoveryAccountsBearers())->toBe(['Bearer new-access'])
-        ->and(recoveryTokenRequests())->toBe(0)
+        ->and(tokenRequestCount())->toBe(0)
         ->and(recoveryStoredRefresh())->toBe('new-refresh')
         ->and(ExactCache::store()->get(recoveryKey('old-refresh')))->toBeNull();
 });
@@ -457,7 +450,7 @@ it('imports a pair kept by an earlier version once', function (): void {
     Exact::connection()->get('crm/Accounts');
 
     expect(recoveryAccountsBearers())->toBe(['Bearer legacy-access'])
-        ->and(recoveryTokenRequests())->toBe(0)
+        ->and(tokenRequestCount())->toBe(0)
         ->and(recoveryStoredRefresh())->toBe('legacy-refresh')
         ->and(ExactCache::store()->get('exact:unsaved-tokens:default'))->toBeNull()
         ->and(ExactCache::store()->get(recoveryKey('old-refresh')))->toBeNull();
@@ -476,7 +469,7 @@ it('retires a stale pair kept by an earlier version', function (): void {
     Exact::connection()->get('crm/Accounts');
 
     expect(recoveryAccountsBearers())->toBe(['Bearer new-access'])
-        ->and(recoveryTokenRequests())->toBe(1)
+        ->and(tokenRequestCount())->toBe(1)
         ->and(recoveryStoredRefresh())->toBe('new-refresh')
         ->and(ExactCache::store()->get('exact:unsaved-tokens:default'))->toBeNull();
 });
@@ -513,7 +506,7 @@ it('refuses a database recovery store inside the transaction of the token writes
     Exact::connection()->get('crm/Accounts');
 
     expect(recoveryStoredRefresh())->toBe('new-refresh')
-        ->and(recoveryTokenRequests())->toBe(1)
+        ->and(tokenRequestCount())->toBe(1)
         ->and(ExactCache::store()->get(recoveryKey('old-refresh')))->toBeNull();
 });
 
@@ -549,7 +542,7 @@ it('refreshes inside a transaction when the tokens have their own database', fun
 
     Exact::connection()->get('crm/Accounts');
 
-    expect(recoveryTokenRequests())->toBe(1)
+    expect(tokenRequestCount())->toBe(1)
         ->and(recoveryAccountsBearers())->toBe(['Bearer new-access', 'Bearer new-access']);
 });
 

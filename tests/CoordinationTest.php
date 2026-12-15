@@ -235,7 +235,7 @@ describe('credential changes', function (): void {
             ->and($tokens->get('default')?->refreshToken)->toBe('new-refresh');
         // One token request in total: the old refresh token was never sent again.
         Http::assertSent(fn (Request $request): bool => $request->url() === COORD_BASE.'/api/oauth2/token');
-        expect(collect(Http::recorded())->filter(fn (array $pair): bool => $pair[0]->url() === COORD_BASE.'/api/oauth2/token'))->toHaveCount(1);
+        expect(Http::recorded(fn (Request $request): bool => $request->url() === COORD_BASE.'/api/oauth2/token'))->toHaveCount(1);
     });
 
     it('does not restore a kept pair over a reconnect', function (): void {
