@@ -80,3 +80,14 @@ it('gives the turn back when the response callback throws', function (): void {
     expect(fn () => $connection->get('crm/Accounts'))->toThrow(ApiException::class, 'callback failed')
         ->and(ExactCache::lockProvider()->lock('exact:request:factory-test', 1)->get())->toBeTrue();
 });
+
+// Under Http::fake() a failed request reaches the middleware as a thrown exception.
+// Guzzle's curl handler rejects the promise instead, so this test makes a real
+// connection to a closed local port, which is refused at once.
+it('gives the turn back when the connection is refused', function (): void {
+    $connection = picqerConnection(sequence: 'factory-test');
+    $connection->setBaseUrl('http://127.0.0.1:1');
+
+    expect(fn () => $connection->get('crm/Accounts'))->toThrow(ApiException::class)
+        ->and(ExactCache::lockProvider()->lock('exact:request:factory-test', 1)->get())->toBeTrue();
+});

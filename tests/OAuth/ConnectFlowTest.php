@@ -433,3 +433,10 @@ it('lets a lock configuration error through the credential lock', function (): v
 
     expect(fn () => CredentialLock::acquire('default'))->toThrow(ExactConfigurationException::class);
 });
+
+it('lets a lock configuration error through the state check', function (): void {
+    config()->set('cache.stores.nolock', ['driver' => 'null']);
+    config()->set('exact.lock_store', 'nolock');
+
+    expect(fn () => app(OAuthState::class)->pull('a-state', 'default'))->toThrow(ExactConfigurationException::class);
+});

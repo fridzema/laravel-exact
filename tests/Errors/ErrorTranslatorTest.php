@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Fridzema\Exact\Errors\ErrorTranslator;
 use Fridzema\Exact\Events\ExactRateLimited;
 use Fridzema\Exact\Exceptions\ExactNotConnectedException;
 use Fridzema\Exact\Exceptions\ExactRateLimitedException;
@@ -10,8 +11,12 @@ use Fridzema\Exact\Exceptions\ExactRejectedException;
 use Fridzema\Exact\Exceptions\ExactTransportException;
 use Fridzema\Exact\Exceptions\RequestOutcome;
 use Fridzema\Exact\Facades\Exact;
+use Fridzema\Exact\Http\RequestContext;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
+use GuzzleHttp\Exception\RequestException;
+use GuzzleHttp\Promise\Create;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Picqer\Financials\Exact\ApiException;
@@ -123,6 +128,17 @@ it('turns a 500 without a message into Transport with a neutral message', functi
 
 it('turns a connection failure into Transport without naming the URL', function (): void {
     Http::fake(['*' => Http::failedConnection('timed out')]);
+
+    try {
+        Exact::connection()->get('crm/Accounts', ['$filter' => "Name eq 'Secret Customer'"]);
+        $this->fail('Expected a transport exception.');
+    } catch (ExactTransportException $exception) {
+        expect($exception->getMessage())->toBe('Exact could not be reached.');
+    }
+});
+
+it('turns a failure without an answer, such as a TLS error, into Transport without naming the URL', function (): void {
+    Http::fake(fn (Request $request) => Create::rejectionFor(new RequestException('cURL error 60: SSL certificate problem for '.$request->url(), $request->toPsrRequest())));
 
     try {
         Exact::connection()->get('crm/Accounts', ['$filter' => "Name eq 'Secret Customer'"]);
@@ -249,4 +265,19 @@ it('leaves exceptions from the caller untouched after a refresh', function (): v
         throw new LogicException('mine');
     }))->toThrow(LogicException::class, 'mine');
     Http::assertSentCount(1);
+});
+
+// picqer reports a token answer it cannot read as an ApiException without a previous
+// exception. The package refuses such answers first, so this checks the translator's
+// own rule in case picqer ever reports one.
+it('turns a token answer picqer could not read into NotSent without quoting it', function (): void {
+    $context = new RequestContext;
+    $context->refreshing();
+
+    $translated = (new ErrorTranslator)->translate(new ApiException('Could not acquire tokens, json decode failed. Got response: secret-token-body'), 'default', $context);
+
+    expect($translated)->toBeInstanceOf(ExactTransportException::class)
+        ->and($translated->getMessage())->toBe('Exact\'s answer to the token request of connection "default" could not be read; the request was not sent.')
+        ->and($translated->getPrevious())->toBeNull()
+        ->and($translated->outcome())->toBe(RequestOutcome::NotSent);
 });

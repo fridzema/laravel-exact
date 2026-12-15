@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Fridzema\Exact\Tests\Support\FailingLockStore;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRepository;
 use Illuminate\Http\Client\Request;
@@ -194,4 +195,15 @@ it('disconnects without asking when forced', function (): void {
     $this->artisan('exact:disconnect', ['--force' => true])->assertSuccessful();
 
     expect(app(TokenRepository::class)->get('default'))->toBeNull();
+});
+
+it('keeps the tokens and fails to disconnect when the credential lock backend is down', function (): void {
+    connectDefault();
+    FailingLockStore::install('disconnect-down', 'exact:refresh:');
+
+    $this->artisan('exact:disconnect', ['--force' => true])
+        ->expectsOutputToContain('The tokens could not be coordinated because the lock backend failed.')
+        ->assertFailed();
+
+    expect(app(TokenRepository::class)->get('default'))->not->toBeNull();
 });

@@ -26,6 +26,14 @@ it('refuses an absolute URL on another host', function (): void {
     Http::assertNothingSent();
 });
 
+it('refuses an absolute URL that cannot be parsed, without naming it', function (): void {
+    Http::fake();
+
+    expect(fn () => Exact::connection()->get('https://start.exactonline.nl:99999/api/v1/1/crm/Accounts'))
+        ->toThrow(ExactConfigurationException::class, 'Exact connection "default" only calls URLs under its own Exact API.');
+    Http::assertNothingSent();
+});
+
 it('refuses an absolute URL for a division outside allowed_divisions', function (): void {
     config()->set('exact.connections.default.allowed_divisions', [1]);
     Http::fake();

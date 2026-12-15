@@ -12,6 +12,7 @@ use Fridzema\Exact\Models\ExactConnectionRecord;
 use Fridzema\Exact\OAuth\OAuthState;
 use Fridzema\Exact\Support\ExactCache;
 use Fridzema\Exact\Tests\Support\CommitThenFailRepository;
+use Fridzema\Exact\Tokens\ConditionalTokenRepository;
 use Fridzema\Exact\Tokens\StoredTokens;
 use Fridzema\Exact\Tokens\TokenRecovery;
 use Fridzema\Exact\Tokens\TokenRepository;
@@ -631,4 +632,138 @@ it('reports at once a pair that could not be kept when the transaction holding i
 
         Exceptions::assertReported(fn (ExactTransportException $exception): bool => str_contains($exception->getMessage(), 'until that transaction commits'));
     });
+});
+
+function recoveryKeptPair(): StoredTokens
+{
+    return new StoredTokens('kept-access', 'kept-refresh', CarbonImmutable::now()->addSeconds(600));
+}
+
+it('does not store a kept pair over a disconnected connection', function (): void {
+    $tokens = app(TokenRepository::class);
+    $recovery = new TokenRecovery($tokens);
+    recoverySeed();
+    expect($recovery->remember('default', 'old-refresh', recoveryKeptPair()))->toBeTrue();
+    $tokens->markDisconnected('default', 'invalid_grant');
+
+    $recovery->recover('default', $tokens->get('default'));
+
+    expect($tokens->get('default')?->isDisconnected())->toBeTrue()
+        ->and(ExactCache::store()->get(recoveryKey('old-refresh')))->not->toBeNull();
+});
+
+it('keeps a pair it could not store and reports that nothing was sent', function (): void {
+    recoverySeed();
+    $failing = new class(app(TokenRepository::class)) implements ConditionalTokenRepository
+    {
+        public function __construct(private readonly TokenRepository $inner) {}
+
+        public function get(string $name): ?StoredTokens
+        {
+            return $this->inner->get($name);
+        }
+
+        public function store(string $name, StoredTokens $tokens): void
+        {
+            $this->inner->store($name, $tokens);
+        }
+
+        public function replace(string $name, string $expectedRefreshToken, StoredTokens $tokens): bool
+        {
+            throw new RuntimeException('database down');
+        }
+
+        public function markDisconnected(string $name, string $error): void
+        {
+            $this->inner->markDisconnected($name, $error);
+        }
+
+        public function forget(string $name): void
+        {
+            $this->inner->forget($name);
+        }
+    };
+    $recovery = new TokenRecovery($failing);
+    $recovery->remember('default', 'old-refresh', recoveryKeptPair());
+
+    expect(fn () => $recovery->recover('default', $failing->get('default')))
+        ->toThrow(function (ExactTransportException $exception): void {
+            expect($exception->outcome())->toBe(RequestOutcome::NotSent)
+                ->and($exception->getMessage())->toContain('could not be stored; the request was not sent');
+        });
+    expect(ExactCache::store()->get(recoveryKey('old-refresh')))->not->toBeNull()
+        ->and(recoveryStoredRefresh())->toBe('old-refresh');
+});
+
+it('reports a token change it cannot read back as not sent', function (): void {
+    $unreadable = new class implements TokenRepository
+    {
+        public function get(string $name): ?StoredTokens
+        {
+            throw new RuntimeException('database down');
+        }
+
+        public function store(string $name, StoredTokens $tokens): void {}
+
+        public function markDisconnected(string $name, string $error): void {}
+
+        public function forget(string $name): void {}
+    };
+
+    $exception = (new TokenRecovery($unreadable))->superseded('default');
+
+    expect($exception)->toBeInstanceOf(ExactTransportException::class)
+        ->and($exception->outcome())->toBe(RequestOutcome::NotSent)
+        ->and($exception->getPrevious())->toBeInstanceOf(RuntimeException::class);
+});
+
+it('stops before any request when a pair kept by an earlier version cannot be moved', function (): void {
+    recoverySeed();
+    recoveryFakeExact();
+    $store = recoverySpyStore();
+    ExactCache::store()->put('exact:unsaved-tokens:default', Crypt::encrypt([
+        'access_token' => 'legacy-access',
+        'refresh_token' => 'legacy-refresh',
+        'expires_at' => CarbonImmutable::now()->addSeconds(600)->getTimestamp(),
+        'replaces' => 'old-refresh',
+    ]), now()->addDays(30));
+    $store->onPut = fn (): bool => false;
+
+    expect(fn () => Exact::connection()->get('crm/Accounts'))
+        ->toThrow(ExactTransportException::class, 'by an earlier version could not be moved; the request was not sent.');
+    expect(tokenRequestCount())->toBe(0)
+        ->and(recoveryAccountsBearers())->toBe([])
+        ->and(ExactCache::store()->get('exact:unsaved-tokens:default'))->not->toBeNull();
+});
+
+it('stops before any request when kept pairs cannot be read, without naming the cache key', function (): void {
+    recoverySeed();
+    recoveryFakeExact();
+    $store = recoverySpyStore();
+    $store->onGet = function (string $key): never {
+        throw new RuntimeException("cache down reading {$key}");
+    };
+
+    try {
+        Exact::connection()->get('crm/Accounts');
+        $this->fail('Expected a transport exception.');
+    } catch (ExactTransportException $exception) {
+        expect($exception->outcome())->toBe(RequestOutcome::NotSent)
+            ->and($exception->getMessage())->toBe('The token pairs kept for Exact connection "default" could not be read; the request was not sent.')
+            ->and($exception->getPrevious())->toBeNull();
+    }
+
+    expect(tokenRequestCount())->toBe(0)
+        ->and(recoveryAccountsBearers())->toBe([]);
+});
+
+it('ignores a kept entry that is not a token pair and refreshes as usual', function (): void {
+    recoverySeed();
+    recoveryFakeExact();
+    ExactCache::store()->put(recoveryKey('old-refresh'), Crypt::encrypt(['unexpected' => 'shape']), now()->addDays(30));
+
+    Exact::connection()->get('crm/Accounts');
+
+    expect(tokenRequestCount())->toBe(1)
+        ->and(recoveryStoredRefresh())->toBe('new-refresh');
 });
